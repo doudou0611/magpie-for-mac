@@ -27,7 +27,8 @@ macOS 26 及以上默认启用 SwiftUI Liquid Glass。在「设置 → 常规」
 1. 首次使用前，将 `native/macos/` 和 `.github/workflows/macos-release.yml` 一同提交至 fork 的 `main`，在仓库启用 Actions。只在可信仓库使用此流程，发布前请审阅从上游合并的代码和工作流。
 2. 在仓库 Settings → Environments 创建 `macos-release`，限制只有 `main` 分支可以使用。添加名为 `MAGPIE_MAC_ED25519_PEM` 的环境机密，内容使用本机 `~/Library/Application Support/Magpie UI Signing/release.pem` 的完整 PEM。妥善离线备份该文件，不要提交至 Git，不要附在 Release 中。代码只保存对应的公钥 `release/ed25519.pub`。更换密钥后，旧客户端无法验证新版本。
 3. 每次合并后在 Actions → Magpie for Mac → Run workflow 选择 `main`，填写比当前安装版本更高的三段式版本号，例如从 `0.2.0` 升至 `0.2.1`。工作流构建 Apple 芯片版，验证签名，生成 GitHub 构建证明，发布 ZIP、`SHA256SUMS` 和 `SHA256SUMS.sig`。上游的 Release 工作流不用于此版本。
-4. 在应用里检查更新，或用 `magpie update check` 只检查版本。尝鲜版跟随最新正式 Release。每日版和稳定版按 `channels` 分支选择，首次以第一个版本初始化。每日版每天 UTC 03:17 更新，稳定版每周一选择发布至少三天的版本。没有独立的紧急发布通道。
+4. 如 macOS 26 构建机长时间排队，可以取消仍在排队的任务，勾选 `use_macos_15` 重新运行。备用构建机使用 Xcode 26.3，仍为 Apple 芯片版。
+5. 在应用里检查更新，或用 `magpie update check` 只检查版本。尝鲜版跟随最新正式 Release。每日版和稳定版按 `channels` 分支选择，首次以第一个版本初始化。每日版每天 UTC 03:17 更新，稳定版每周一选择发布至少三天的版本。没有独立的紧急发布通道。
 
 构建时 `release/configure.py` 在 `dist/mac-ui/update` 生成 Go 的 `-overlay` 文件，仅对本次构建替换更新来源、发布公钥、证明对应的仓库与工作流及界面提示。不会写入上游源文件或改动用户保存的更新偏好。源码结构变化导致匹配失败时，应核对上游更新器后再构建。不要把 `MAGPIE_UPDATE_FEED` 设为 GitHub 地址，该变量是上游测试开关，会改变校验要求。
 

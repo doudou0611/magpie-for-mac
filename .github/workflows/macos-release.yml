@@ -6,6 +6,10 @@ on:
         description: 'New version without v, e.g. 0.2.1'
         type: string
         required: true
+      use_macos_15:
+        description: 'Use the macOS 15 arm64 pool with Xcode 26 when macOS 26 is busy'
+        type: boolean
+        default: false
   schedule:
     - cron: '17 3 * * *'
 
@@ -18,7 +22,7 @@ permissions: {}
 jobs:
   release:
     if: github.repository == 'doudou0611/magpie-for-mac' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: ${{ inputs.use_macos_15 && 'macos-15' || 'macos-26' }}
     environment: macos-release
     timeout-minutes: 45
     permissions:
@@ -52,8 +56,13 @@ jobs:
           PY
       - name: Build SwiftUI app
         run: |
-          native/macos/build.sh
           test "$(uname -m)" = arm64
+          if [[ "$RUNNER_OS" == macOS && "${{ inputs.use_macos_15 }}" == true ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          native/macos/build.sh
       - name: Sign release checksums
         env:
           MAC_KEY: ${{ secrets.MAGPIE_MAC_ED25519_PEM }}
