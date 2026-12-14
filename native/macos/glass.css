@@ -1,0 +1,198 @@
+/* These rules are installed in a macOS desktop window only after SwiftUI
+   has accepted its first snapshot. A normal Wails build never loads them. */
+.mac-ui body.mac {
+  --mac-glint: rgb(255 255 255 / .5);
+  --mac-fill: color-mix(in srgb, var(--card) 62%, transparent);
+  --mac-edge: color-mix(in srgb, var(--fg) 9%, transparent);
+  --mac-hover: color-mix(in srgb, var(--accent) 7%, transparent);
+  --mac-inset: color-mix(in srgb, var(--fg) 5.5%, transparent);
+  --mac-shadow: inset 0 1px 0 var(--mac-glint), 0 2px 5px rgb(20 30 60 / .035);
+  --panel-tint: color-mix(in srgb, var(--bg) 32%, transparent);
+}
+.mac-ui[data-theme=dark] body.mac { --mac-glint: rgb(255 255 255 / .08); --mac-fill: color-mix(in srgb, var(--card) 68%, transparent); }
+@media (prefers-color-scheme: dark) {
+  .mac-ui:not([data-theme=light]) body.mac { --mac-glint: rgb(255 255 255 / .08); --mac-fill: color-mix(in srgb, var(--card) 68%, transparent); }
+}
+.mac-ui.mac-clear body.mac.window {
+  background-color: color-mix(in srgb, var(--bg) 14%, transparent);
+  background-image: linear-gradient(125deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent 56%);
+}
+.mac-ui.mac-clear body.mac.panel { background-color: transparent; }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .mac-ui.mac-clear body.mac { background-color: var(--bg); --mac-fill: var(--card); --mac-edge: var(--line); }
+}
+.mac-ui body.mac :is(header.top, #side, #ptabs) { opacity: 0; }
+.mac-ui body.mac.window header.top { height: max(54px, calc(54px / var(--zoom, 1))); flex: none; padding-right: 16px; }
+.mac-ui body.mac.window:not(.side-nav) header.top { margin-bottom: 42px; }
+.mac-ui body.mac.window:not(.side-nav) #nav { position: absolute; inset: 100% 12px auto; transform: none; overflow: hidden; }
+.mac-ui body.mac header.top .actions { gap: 3px; flex: none; }
+.mac-ui body.mac header.top .actions .icon { width: 31px; height: 31px; }
+.mac-ui body.mac header.top .actions .update-wrap { min-width: 48px; }
+.mac-ui body.mac header.top .crumb { font-size: 16px; }
+.mac-ui body.mac.panel header.top { height: 44px; flex: none; }
+.mac-ui body.mac.panel #ptabs button { height: 32px; }
+.mac-ui body.mac.side-nav { --side-w: 220px; }
+.mac-ui body.mac.window :is(.list, .subscription-card, .quota-all, .qt-wrap, .pv-group, .pm-card, .lib-card, .sess-card),
+.mac-ui body.mac.panel :is(.list, .pq-card, .pq-all, .pu-card, .pu-tot) {
+  background-color: var(--mac-fill);
+  border-color: var(--mac-edge);
+  border-radius: 16px;
+  box-shadow: var(--mac-shadow);
+}
+.mac-ui body.mac.window .list > .row { padding-block: 10px; padding-inline: 15px; min-height: 49px; }
+.mac-ui body.mac.window .list > .row:is(.agent,.provider) { min-height: 62px; }
+.mac-ui body.mac.window .row > .who .name { font-weight: 550; }
+.mac-ui body.mac.window .row > .who .sub { margin-top: 3px; }
+.mac-ui body.mac.window .row + .row { border-top-color: var(--mac-edge); }
+.mac-ui body.mac.window .row:is(.provider,.agent):hover { background-color: var(--mac-hover); }
+.mac-ui body.mac .row :is(.field,.pref-pick,.pick,.segs) {
+  background-color: var(--mac-inset);
+  border-radius: 9px;
+}
+.mac-ui body.mac.window .row .field { min-height: 30px; }
+.mac-ui body.mac .row .field:is(:hover,.open) { background-color: var(--mac-hover); }
+.mac-ui body.mac .segs > .thumb { border-radius: 7px; }
+.mac-ui body.mac :is(.sess-filter, .pm-find, .set-q) {
+  border-radius: 14px; background-color: var(--mac-inset); border-color: var(--mac-edge);
+}
+.mac-ui body.mac .view > .empty-state, .mac-ui body.mac #agents > .empty-state { padding: 52px 24px; }
+.mac-ui body.mac .empty-state > b { font-size: 15px; font-weight: 600; }
+.mac-ui body.mac .modal .dialog, .mac-ui body.mac .pop {
+  border-radius: 18px;
+  box-shadow: 0 16px 46px rgb(10 17 36 / .17), 0 0 0 .5px var(--mac-edge), inset 0 1px var(--mac-glint);
+  -webkit-backdrop-filter: saturate(145%) blur(32px);
+}
+.mac-ui body.mac .pop .pm-item { border-radius: 9px; }
+.mac-ui body.mac .foot { min-height: 34px; padding-inline: 14px; }
+.mac-ui body.mac .profiles { padding-block: 12px; }
+.mac-ui body.mac #addProvider, .mac-ui body.mac #save {
+  color: var(--accent); background-color: var(--mac-hover); border-radius: 18px;
+  padding: 6px 12px; font-weight: 550;
+}
+.mac-ui body.mac :is(#addProvider,#save):hover { background-color: var(--accent-soft); }
+
+.mac-ui.mac-clear body.mac {
+  --mac-fill: color-mix(in srgb, var(--card) 25%, transparent);
+  --mac-edge: color-mix(in srgb, var(--fg) 7%, transparent);
+  --mac-shadow: none;
+}
+.mac-ui.mac-clear body.mac :is(.pm-hero, .pm-rank, .lib-empty, .lib-mcpsum, .rt-gal-card) {
+  background-color: var(--mac-fill); border-radius: 16px;
+}
+/* The stationary chrome still uses the system material. Paint the settings
+   rim once, with its rows, so rubber-banding can't expose a second edge. */
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+  .mac-ui.mac-clear body.mac.window #view-settings .list {
+    background-color: color-mix(in srgb, var(--card) 58%, transparent);
+    background-image: linear-gradient(135deg, rgb(255 255 255 / .075), transparent 55%);
+    border-color: color-mix(in srgb, var(--fg) 10%, transparent);
+    box-shadow: inset 0 1px 0 var(--mac-glint), 0 2px 6px rgb(20 30 60 / .045);
+  }
+}
+.mac-ui body.mac.window .row .lib-switch.on:not(:disabled) { background-color: var(--accent); }
+.mac-ui body.mac.window .row .lib-switch.on:not(:disabled) i { background: var(--accent-fg); }
+.mac-ui body.mac.window .row .lib-switch:focus-visible { outline: 2px solid var(--accent); }
+.mac-ui body.mac .row .lib-switch { box-shadow: inset 0 0 0 .5px var(--mac-edge); }
+.mac-ui body.mac .row .field:hover { box-shadow: inset 0 0 0 .5px var(--mac-edge); }
+.mac-ui body.mac.window:not(.side-nav) header.top #find { display: inline-flex; }
+.mac-ui body.mac.window header.top .actions .update-wrap { flex: none; }
+.mac-ui body.mac.window .row.agent:not(.gone) > .ag-handle > .ic,
+.mac-ui body.mac.window .row.provider > .ag-handle > .ic { width: 22px; height: 22px; }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .mac-ui.mac-clear body.mac { --mac-fill: var(--card); --mac-edge: var(--line); }
+}
+.mac-ui body.mac.window header.top .actions { margin-left: auto; }
+.mac-ui body.mac.window header.top :is(.brand, #nav, #navBack, #sideToggle, .actions),
+.mac-ui body.mac #side > :not(#sideEdge), .mac-ui body.mac #ptabs { pointer-events: none; }
+.mac-ui body.mac [data-mac-control] { opacity: 0 !important; transition: none !important; }
+.mac-ui body.mac #view-settings .pref .segs { min-height: 28px; }
+
+/* Usage retains the original DOM for the time range, cache option, hover
+   titles, row actions, and the interactive multi-series Requests chart. */
+.mac-ui body.mac #view-usage .usage-head { margin-block: 3px 9px; }
+.mac-ui body.mac #view-usage .usage-note, .mac-ui body.mac #panelUsage .usage-note {
+  line-height: 1.5; color: var(--muted); padding-block: 7px;
+}
+.mac-ui body.mac #view-usage .usage-cost b {
+  font-size: 17px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums;
+}
+.mac-ui body.mac :is(#view-usage,#panelUsage) :is(.sess-pick,.segs) {
+  border-radius: 10px; background: var(--mac-inset); border-color: var(--mac-edge);
+}
+.mac-ui body.mac #view-usage :is(#period,#usageTab,.usage-refresh) { border-radius: 16px; }
+.mac-ui body.mac #view-usage :is(#period,#usageTab) :is(.thumb,.opt) { border-radius: 14px; }
+.mac-ui body.mac #view-usage .row-head { margin: 16px 2px 8px; }
+.mac-ui body.mac #view-usage #quotaHead { margin-top: 3px; }
+.mac-ui body.mac #view-usage .subscription-usage:not(.packed) { gap: 10px; }
+.mac-ui body.mac #view-usage :is(.stats:not(.empty),#ledKpi) {
+  gap: 10px; background: transparent; border: none; border-radius: 0; overflow: visible;
+}
+.mac-ui body.mac #view-usage :is(.kpi, .stats.empty, #ledKpi > .blk, .led-vias, .led-heat,
+    .led-trend, .led-up, .led-speed, .led-wrap, .chart, .sess-card),
+.mac-ui body.mac #panelUsage :is(.pu-heat,.pu-none) {
+  background: var(--mac-fill); border: 1px solid var(--mac-edge);
+  border-radius: 16px; box-shadow: var(--mac-shadow);
+}
+.mac-ui body.mac #view-usage :is(#stats .kpi, #ledKpi > .blk) {
+  padding: 12px 14px; min-width: 0; font-variant-numeric: tabular-nums;
+}
+.mac-ui body.mac #view-usage #stats .kpi:not(.loading-kpi) > :is(span,.kpi-pick),
+.mac-ui body.mac #view-usage #ledKpi .k {
+  order: -1; margin-block: 0; font-size: 12px; letter-spacing: 0; text-transform: none;
+  line-height: 16px; font-weight: 500;
+}
+.mac-ui body.mac #view-usage #stats .kpi-pick span { font: inherit; text-transform: none; letter-spacing: 0; }
+.mac-ui body.mac #view-usage #stats .kpi-pick { padding-block: 0; }
+.mac-ui body.mac #view-usage :is(#stats .kpi > b, #ledKpi .v:not(.parts)) {
+  margin-top: 5px; font-size: 25px; line-height: 30px; letter-spacing: -.02em;
+}
+.mac-ui body.mac #view-usage :is(#stats .kpi > small, #ledKpi .sub) {
+  line-height: 15px; margin-top: 5px; color: var(--muted); white-space: normal; overflow-wrap: anywhere;
+}
+.mac-ui body.mac #view-usage #usagePane { container-type: inline-size; }
+.mac-ui body.mac #view-usage #stats:not(.empty) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container (max-width: 610px) {
+  .mac-ui body.mac #view-usage #stats:not(.empty) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 790px) {
+  .mac-ui body.mac #view-usage #ledKpi { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .mac-ui body.mac #view-usage #ledKpi > .blk:last-child { grid-column: auto; }
+}
+.mac-ui body.mac #view-usage #chart { margin-top: 12px; padding: 15px 17px 12px; }
+.mac-ui body.mac #view-usage #chart .peak { height: 21px; color: var(--muted); font-size: 11px; }
+.mac-ui body.mac #view-usage #chart .bars {
+  height: clamp(82px, 14vh, 152px);
+  background-image: linear-gradient(var(--mac-edge) 1px, transparent 1px);
+  background-size: 100% 25%;
+}
+.mac-ui body.mac #view-usage #chart .bar { border-radius: 5px 5px 0 0; }
+.mac-ui body.mac #view-usage #chart .bar:hover { background-color: var(--mac-inset); }
+.mac-ui body.mac #view-usage #chart .labels { margin-top: 7px; }
+.mac-ui body.mac #view-usage .row.stat .share { height: 6px; background: var(--mac-inset); }
+.mac-ui body.mac #view-usage .row.stat .share i { background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #55bbff)); }
+.mac-ui body.mac #view-usage .led-dash { gap: 12px; margin-bottom: 12px; }
+.mac-ui body.mac #view-usage .led-trend, .mac-ui body.mac #view-usage .led-heat { padding: 13px 15px; }
+.mac-ui body.mac #view-usage .led-rank .rk { border-radius: 10px; }
+.mac-ui body.mac #panelUsage .pu-tot .v { line-height: 21px; margin-top: 3px; }
+.mac-ui body.mac #panelUsage .pu-tot .blk { padding: 10px 9px; }
+.mac-ui body.mac [data-mac-usage]:not(.bars), .mac-ui body.mac .bars[data-mac-usage] .bar i { opacity: 0 !important; }
+
+.mac-ui body.mac :is(#rt,.ctx-card,.ctx-agent,.ctx-tune,.ctx-none,.msk-card,.msk-demo,.msk-req,.msk-how,.msk-content,.msk-blocked,.sm-subs-list) {
+  border-color: var(--mac-edge); border-radius: 16px; background-color: var(--mac-fill);
+  box-shadow: var(--mac-shadow);
+}
+.mac-ui body.mac #view-usage #stats .kpi-pick { padding-right: 25px; }
+.mac-ui body.mac #view-usage #chart .bar i.in {
+  background: linear-gradient(var(--accent), color-mix(in srgb, var(--accent) 63%, transparent));
+  opacity: .55;
+}
+.mac-ui body.mac #view-usage #chart .bar i.out { background: #03ad99; }
+.mac-ui[data-colorblind] body.mac #view-usage #chart .bar i.out { background: var(--accent); }
+.mac-ui body.mac #view-usage #chart .peak::before {
+  float: left; content: '●  Input     ●  Output'; white-space: pre; color: var(--muted);
+}
+.mac-ui:lang(zh-CN) body.mac #view-usage #chart .peak::before { content: '●  输入     ●  输出'; }
+.mac-ui:lang(zh-TW) body.mac #view-usage #chart .peak::before { content: '●  輸入     ●  輸出'; }
+.mac-ui:lang(ja) body.mac #view-usage #chart .peak::before { content: '●  入力     ●  出力'; }
+.mac-ui:lang(de) body.mac #view-usage #chart .peak::before { content: '●  Eingabe     ●  Ausgabe'; }
+.mac-ui body.mac #view-usage #chart:has(.bars[data-mac-usage]) .peak::before { display: none; }

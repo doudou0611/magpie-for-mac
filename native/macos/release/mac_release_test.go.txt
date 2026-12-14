@@ -1,0 +1,55 @@
+package update
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// Use the actual publication files and embedded public key. No network.
+func TestMacRelease(t *testing.T) {
+	const repo = "doudou0611/magpie-for-mac"
+	t.Setenv("MAGPIE_UPDATE_FEED", "")
+	if !githubOnly() || fallsBack(context.Background()) || releaseRepo != repo || channelsRepo != repo || attestRepo != repo {
+		t.Fatal("Mac update source mismatch")
+	}
+	wf := "https://github.com/" + repo + "/.github/workflows/macos-release.yml@refs/heads/main"
+	if !regexp.MustCompile(attestID.SAN).MatchString(wf) || attestID.Repo != "https://github.com/"+repo {
+		t.Fatal("unexpected workflow identity")
+	}
+	version := os.Getenv("MAGPIE_MAC_VERSION")
+	if !Released(version) || !signedRequired(version) || !strings.Contains(ReleasePage(version), "/"+repo+"/releases/tag/v"+version) {
+		t.Fatal("expected a versioned, signed release from the fork")
+	}
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join("../../dist/mac-release", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	rel := &Release{Version: version, Assets: map[string]Asset{AppAsset(): {}},
+		Signed: &Signed{Sums: string(read("SHA256SUMS")), Sig: string(read("SHA256SUMS.sig"))}}
+	if err := rel.verify(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(read(AppAsset()))
+	if a := rel.Assets[AppAsset()]; !a.attest || a.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatal("release asset lacks an attested digest")
+	}
+	rel.Version += "1"
+	if rel.verify() == nil {
+		t.Fatal("retagged release accepted")
+	}
+	// A valid upstream attestation must fail under the fork's identity.
+	attestServer(t, 200, append(append([]byte(`{"attestations":[{"bundle":`), attestFixture(t)...), []byte(`}]}`)...))
+	if !errors.Is(attestation(context.Background(), Asset{SHA256: attestedSums}), errUnattested) {
+		t.Fatal("expected a refusal for the upstream workflow")
+	}
+}

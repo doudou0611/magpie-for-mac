@@ -1,0 +1,126 @@
+name: Magpie for Mac
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'New version without v, e.g. 0.2.1'
+        type: string
+        required: true
+  schedule:
+    - cron: '17 3 * * *'
+
+concurrency:
+  group: macos-release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    if: github.repository == 'doudou0611/magpie-for-mac' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    environment: macos-release
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      MAGPIE_MAC_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Require a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$MAGPIE_MAC_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases" > "$RUNNER_TEMP/releases.json"
+          python3 - "$RUNNER_TEMP/releases.json" <<'PY'
+          import json, os, re, sys
+          def parts(v):
+              return tuple(map(int, v.lstrip('v').split('.')))
+          versions = [v['tag_name'] for v in json.load(open(sys.argv[1])) if not v['draft'] and not v['prerelease']]
+          if any(parts(v) >= parts(os.environ['MAGPIE_MAC_VERSION']) for v in versions if re.fullmatch(r'v\d+\.\d+\.\d+', v)):
+              raise SystemExit('Choose a version newer than the published releases')
+          PY
+      - name: Build SwiftUI app
+        run: |
+          native/macos/build.sh
+          test "$(uname -m)" = arm64
+      - name: Sign release checksums
+        env:
+          MAC_KEY: ${{ secrets.MAGPIE_MAC_ED25519_PEM }}
+        run: |
+          set -eu
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          export MAGPIE_MAC_KEY="$RUNNER_TEMP/release.pem"
+          trap 'rm -f "$MAGPIE_MAC_KEY"' EXIT
+          (umask 077; printf '%s\n' "${MAC_KEY:?Set MAGPIE_MAC_ED25519_PEM first}" > "$MAGPIE_MAC_KEY")
+          unset MAC_KEY
+          native/macos/release/package.sh
+      - name: Verify signed release with the app updater
+        run: native/macos/release/check.sh
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/mac-release/magpie-darwin-arm64.zip
+      - name: Publish the signed build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist/mac-release
+        run: |
+          notes="../../native/macos/release/notes/$MAGPIE_MAC_VERSION.md"
+          args=(--generate-notes)
+          if [[ -f "$notes" ]]; then args=(--notes-file "$notes"); fi
+          gh release create "v$MAGPIE_MAC_VERSION" --target "$GITHUB_SHA" \
+            --title "Magpie for Mac $MAGPIE_MAC_VERSION" "${args[@]}" --latest \
+            magpie-darwin-arm64.zip SHA256SUMS SHA256SUMS.sig
+
+  channels:
+    needs: release
+    if: always() && github.repository == 'doudou0611/magpie-for-mac' && (github.event_name == 'schedule' || needs.release.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Select only releases of this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -s 'add | map(select(.draft == false and .prerelease == false and
+              (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) and
+              ([.assets[].name] | contains(["SHA256SUMS.sig","SHA256SUMS","magpie-darwin-arm64.zip"])))) |
+              sort_by(.published_at)' > "$RUNNER_TEMP/releases.json"
+          picks="$RUNNER_TEMP/releases.json"
+          if ! jq -e 'length > 0' "$picks" >/dev/null; then exit 0; fi
+          if git fetch --depth=1 origin channels; then
+            git checkout -B channels FETCH_HEAD
+          else
+            git switch --orphan channels
+          fi
+          # Seed both channels at the first release. Advance daily at 03:17 UTC,
+          # and stable on Mondays after at least three days in the wild.
+          for channel in daily stable; do
+            version=$(jq -r '.[0].tag_name' "$picks")
+            if [[ "$GITHUB_EVENT_NAME" == schedule && "$channel" == daily ]]; then
+              version=$(jq -r '.[-1].tag_name' "$picks")
+            elif [[ "$GITHUB_EVENT_NAME" == schedule && $(date -u +%u) == 1 ]]; then
+              version=$(jq -r '(map(select((.published_at|fromdateiso8601) <= (now - 259200))) | last).tag_name // .[0].tag_name' "$picks")
+            elif [[ -f "$channel.json" ]]; then
+              continue
+            fi
+            jq -cn --arg v "${version#v}" '{version:$v,urgent:false}' > "$channel.json"
+          done
+          git add daily.json stable.json
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Update Mac release channels'
+          git push origin HEAD:refs/heads/channels
