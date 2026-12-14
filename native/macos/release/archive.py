@@ -22,7 +22,9 @@ with zipfile.ZipFile("dist/candidate/candidate.zip") as source:
         raise SystemExit("Wrong version or app identity")
     with zipfile.ZipFile(out / "magpie-darwin-arm64.zip", "w") as target:
         for name in names:
-            entry = zipfile.ZipInfo(name)
+            # update.Replaced compares size and mtime. A fixed ZIP epoch
+            # makes two equally sized releases look like the same executable.
+            entry = zipfile.ZipInfo(name, date_time=source.getinfo(name).date_time)
             entry.compress_type = zipfile.ZIP_DEFLATED
             entry.external_attr = (0o100755 if name == root + "MacOS/magpie" else 0o100644) << 16
             with source.open(name) as src, target.open(entry, "w") as dest:
