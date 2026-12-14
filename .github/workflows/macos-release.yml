@@ -10,6 +10,10 @@ on:
         description: 'Use the macOS 15 arm64 pool with Xcode 26 when macOS 26 is busy'
         type: boolean
         default: false
+      signed_candidate:
+        description: 'Package a locally signed Mac build from a draft for this exact commit'
+        type: boolean
+        default: false
   schedule:
     - cron: '17 3 * * *'
 
@@ -22,7 +26,7 @@ permissions: {}
 jobs:
   release:
     if: github.repository == 'doudou0611/magpie-for-mac' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    runs-on: ${{ inputs.use_macos_15 && 'macos-15' || 'macos-26' }}
+    runs-on: ${{ inputs.signed_candidate && 'ubuntu-24.04' || inputs.use_macos_15 && 'macos-15' || 'macos-26' }}
     environment: macos-release
     timeout-minutes: 45
     permissions:
@@ -37,6 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: ${{ !inputs.signed_candidate }}
         with:
           go-version-file: go.mod
           cache: false
@@ -55,6 +60,7 @@ jobs:
               raise SystemExit('Choose a version newer than the published releases')
           PY
       - name: Build SwiftUI app
+        if: ${{ !inputs.signed_candidate }}
         run: |
           test "$(uname -m)" = arm64
           if [[ "$RUNNER_OS" == macOS && "${{ inputs.use_macos_15 }}" == true ]]; then
@@ -63,18 +69,34 @@ jobs:
           fi
           xcodebuild -version
           native/macos/build.sh
+      - name: Verify the signed Mac build and create the distribution archive
+        if: inputs.signed_candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$MAGPIE_MAC_VERSION"
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+          gh release download "$tag" -p candidate.zip -p candidate.sig -D dist/candidate
+          native/macos/release/candidate.sh verify
       - name: Sign release checksums
         env:
           MAC_KEY: ${{ secrets.MAGPIE_MAC_ED25519_PEM }}
         run: |
           set -eu
-          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          fi
           export MAGPIE_MAC_KEY="$RUNNER_TEMP/release.pem"
           trap 'rm -f "$MAGPIE_MAC_KEY"' EXIT
           (umask 077; printf '%s\n' "${MAC_KEY:?Set MAGPIE_MAC_ED25519_PEM first}" > "$MAGPIE_MAC_KEY")
           unset MAC_KEY
-          native/macos/release/package.sh
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            native/macos/release/package.sh
+          else
+            native/macos/release/sign.sh arm64
+          fi
       - name: Verify signed release with the app updater
+        if: ${{ !inputs.signed_candidate }}
         run: native/macos/release/check.sh
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
@@ -84,6 +106,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         working-directory: dist/mac-release
         run: |
+          if [[ "${{ inputs.signed_candidate }}" == true ]]; then
+            tag="v$MAGPIE_MAC_VERSION"
+            test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+            gh release upload "$tag" magpie-darwin-arm64.zip SHA256SUMS SHA256SUMS.sig --clobber
+            gh release delete-asset "$tag" candidate.zip --yes
+            gh release delete-asset "$tag" candidate.sig --yes
+            gh release edit "$tag" --target "$GITHUB_SHA" --draft=false --latest
+            exit 0
+          fi
           notes="../../native/macos/release/notes/$MAGPIE_MAC_VERSION.md"
           args=(--generate-notes)
           if [[ -f "$notes" ]]; then args=(--notes-file "$notes"); fi

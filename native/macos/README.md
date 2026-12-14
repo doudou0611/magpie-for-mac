@@ -43,6 +43,21 @@ native/macos/release/check.sh
 
 签名测试使用实际 ZIP 和应用内的公钥，另用本地模拟服务器验证各渠道、更新说明、错误签名、缺失证明和上游身份拒绝。只有工作流发布后才能验证真实 GitHub 构建证明及在线升级。临时签名和原作者的 Developer ID 不同，首次切换可能需要重新允许 macOS 权限。
 
+### 两个 Mac 队列都繁忙时
+
+可在可信 Apple 芯片 Mac 上的干净 `main` 检出中运行以下命令。仅适用于尚无对应 tag 的版本。签名绑定 Git 提交、版本和输入文件摘要，提交变动后必须重新准备。GitHub Actions 在 Linux 上验证输入签名、生成分发 ZIP、签署校验清单并对最终 ZIP 出具证明。此模式的编译与应用代码签名均在本机完成。
+
+```sh
+export MAGPIE_MAC_VERSION=0.2.1
+native/macos/release/candidate.sh prepare
+gh release create "v$MAGPIE_MAC_VERSION" --draft --target "$(git rev-parse HEAD)" \
+    --title "Magpie for Mac $MAGPIE_MAC_VERSION" --notes-file "native/macos/release/notes/$MAGPIE_MAC_VERSION.md" \
+    dist/candidate/candidate.zip dist/candidate/candidate.sig
+gh workflow run macos-release.yml --ref main -f version="$MAGPIE_MAC_VERSION" -f signed_candidate=true
+```
+
+不要手动发布草稿。工作流会移除输入文件，发布最终 ZIP、校验清单与签名。
+
 ## 离线验收
 
 ```sh

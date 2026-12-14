@@ -11,16 +11,6 @@ case "$(lipo -archs "$app/Contents/MacOS/magpie")" in
     x86_64) arch=amd64 ;;
     *) echo 'Expected one macOS architecture' >&2; exit 1 ;;
 esac
-key=${MAGPIE_MAC_KEY:-"$HOME/Library/Application Support/Magpie UI Signing/release.pem"}
-public=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | openssl base64 -A)
-[[ "$public" == "$(cat native/macos/release/ed25519.pub)" ]] || { echo 'Wrong signing key' >&2; exit 1; }
 mkdir -p dist/mac-release
-cd dist/mac-release
-file="magpie-darwin-$arch.zip"
-ditto -c -k --sequesterRsrc --keepParent ../magpie.app "$file"
-shasum -a 256 "$file" > SHA256SUMS
-{ printf 'magpie release %s\n' "$version"; cat SHA256SUMS; } > message
-openssl pkeyutl -sign -rawin -inkey "$key" -in message -out signature
-openssl pkeyutl -verify -rawin -inkey "$key" -in message -sigfile signature
-openssl base64 -A -in signature -out SHA256SUMS.sig
-shasum -a 256 -c SHA256SUMS
+ditto -c -k --sequesterRsrc --keepParent "$app" "dist/mac-release/magpie-darwin-$arch.zip"
+exec native/macos/release/sign.sh "$arch"
