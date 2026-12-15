@@ -1,0 +1,94 @@
+name: Nightly upstream sync
+
+# Every night, merge yetone/magpie's current main into this fork and start a
+# signed Mac release for the result. Pushes made with GITHUB_TOKEN do not
+# trigger workflows, so the release is dispatched explicitly.
+on:
+  schedule:
+    - cron: '5 16 * * *'   # 00:05 Asia/Shanghai (UTC+8): the previous UTC day is complete
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-upstream-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync:
+    if: github.repository == 'doudou0611/magpie-for-mac'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Merge upstream main
+        id: merge
+        env:
+          UPSTREAM: https://github.com/yetone/magpie.git
+        run: |
+          set -euo pipefail
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git fetch --no-tags "$UPSTREAM" main:refs/remotes/upstream/main
+          behind=$(git rev-list --count HEAD..refs/remotes/upstream/main)
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+          if [ "$behind" -eq 0 ]; then
+            echo 'No new upstream commits.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! git merge --no-ff --no-edit -m "Merge upstream main (${behind} commits)" refs/remotes/upstream/main; then
+            {
+              echo '## Upstream merge conflict'
+              echo ''
+              echo 'The nightly merge stopped before pushing. Resolve these files locally and push main:'
+              echo '```'
+              git diff --name-only --diff-filter=U || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Check the SwiftUI adaptation contract
+        if: steps.merge.outputs.behind != '0'
+        run: |
+          set -euo pipefail
+          python3 native/macos/release/configure.py
+
+      - name: Push the merge
+        if: steps.merge.outputs.behind != '0'
+        run: git push origin main
+
+      - name: Pick the next version
+        id: next
+        if: steps.merge.outputs.behind != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re, subprocess
+          out = subprocess.check_output(["gh", "api", "--paginate", "--slurp",
+                                          "repos/%s/releases?per_page=100" % os.environ["GITHUB_REPOSITORY"]])
+          releases = [r for page in json.loads(out) for r in page
+                      if not r.get("draft") and not r.get("prerelease")]
+          versions = [tuple(map(int, r["tag_name"][1:].split("."))) for r in releases
+                      if re.fullmatch(r"v\d+\.\d+\.\d+", r["tag_name"])]
+          if not versions:
+              raise SystemExit("no published vN.N.N release to base the next version on")
+          v = list(max(versions))
+          v[2] += 1
+          print("version=" + ".".join(map(str, v)))
+          PY
+
+      - name: Start the signed Mac release
+        if: steps.merge.outputs.behind != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.next.outputs.version }}
+        run: gh workflow run macos-release.yml --ref main -f version="$VERSION"
