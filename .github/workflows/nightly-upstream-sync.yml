@@ -1,8 +1,7 @@
 name: Nightly upstream sync
 
-# Every night, merge yetone/magpie's current main into this fork and start a
-# signed Mac release for the result. Pushes made with GITHUB_TOKEN do not
-# trigger workflows, so the release is dispatched explicitly.
+# Every night, use GitHub's built-in Sync fork endpoint (merge-upstream) to
+# bring yetone/magpie's main into this fork, then start the signed Mac release.
 on:
   schedule:
     - cron: '5 16 * * *'   # 00:05 Asia/Shanghai (UTC+8): the previous UTC day is complete
@@ -22,52 +21,61 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: true
-
-      - name: Merge upstream main
-        id: merge
+      - name: Sync fork with GitHub's merge-upstream API
+        id: sync
         env:
-          UPSTREAM: https://github.com/yetone/magpie.git
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git config user.name github-actions[bot]
-          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git fetch --no-tags "$UPSTREAM" main:refs/remotes/upstream/main
-          behind=$(git rev-list --count HEAD..refs/remotes/upstream/main)
-          echo "behind=$behind" >> "$GITHUB_OUTPUT"
-          if [ "$behind" -eq 0 ]; then
-            echo 'No new upstream commits.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if ! git merge --no-ff --no-edit -m "Merge upstream main (${behind} commits)" refs/remotes/upstream/main; then
+          before=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+
+          set +e
+          out=$(gh api --method POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch=main 2> "$RUNNER_TEMP/merge-upstream.err")
+          rc=$?
+          set -e
+          echo "$out"
+          if [ "$rc" -ne 0 ]; then
+            cat "$RUNNER_TEMP/merge-upstream.err" >&2
             {
-              echo '## Upstream merge conflict'
+              echo '## GitHub merge-upstream failed (merge conflict)'
               echo ''
-              echo 'The nightly merge stopped before pushing. Resolve these files locally and push main:'
+              echo 'The fork could not be synced automatically; resolve the conflict manually and push main.'
               echo '```'
-              git diff --name-only --diff-filter=U || true
+              cat "$RUNNER_TEMP/merge-upstream.err"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
+          merge_type=$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("merge_type",""))')
+          echo "merge_type=$merge_type" >> "$GITHUB_OUTPUT"
+          after=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          echo "after=$after" >> "$GITHUB_OUTPUT"
+          if [ "$before" = "$after" ]; then
+            echo "changed=0" >> "$GITHUB_OUTPUT"
+            echo 'Already up to date with yetone/magpie main.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=1" >> "$GITHUB_OUTPUT"
+            echo "Synced via GitHub merge-upstream ($merge_type): $before -> $after" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.sync.outputs.changed == '1'
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
       - name: Check the SwiftUI adaptation contract
-        if: steps.merge.outputs.behind != '0'
+        if: steps.sync.outputs.changed == '1'
         run: |
           set -euo pipefail
           python3 native/macos/release/configure.py
 
-      - name: Push the merge
-        if: steps.merge.outputs.behind != '0'
-        run: git push origin main
-
       - name: Pick the next version
         id: next
-        if: steps.merge.outputs.behind != '0'
+        if: steps.sync.outputs.changed == '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -87,7 +95,7 @@ jobs:
           PY
 
       - name: Start the signed Mac release
-        if: steps.merge.outputs.behind != '0'
+        if: steps.sync.outputs.changed == '1'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.next.outputs.version }}
