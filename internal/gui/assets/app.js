@@ -8321,6 +8321,12 @@ function asTyped() {
   body.http1 = !!draft.http1;
   // a client certificate typed (#5596) and connect addresses are tried as they would be saved
   window.tlsTyped?.(draft, body);
+  // staged per-model API picks apply to tests before Save (Anotiaww on X)
+  if (draft.modelPrefs) {
+    const apis = {};
+    for (const [k, v] of Object.entries(draft.modelPrefs)) if (v?.api !== undefined) apis[k] = { api: v.api };
+    if (Object.keys(apis).length) body.modelPrefs = apis;
+  }
   return body;
 }
 const CERT_FIELDS = ["clientCert", "clientKey", "serverCA", "serverPin"];
@@ -9007,6 +9013,8 @@ function morphFrom(from, to) {
 // folding back into its row was all but gone halfway there; the backdrop
 // fades by itself instead.
 const VEIL_OFF = { backgroundColor: "rgba(0, 0, 0, 0)", backdropFilter: "blur(0px) saturate(1)", webkitBackdropFilter: "blur(0px) saturate(1)" };
+const VEIL_OFF_FLAT = { backgroundColor: "rgba(0, 0, 0, 0)" };
+const veilOff = () => (document.body.classList.contains("linux") || document.documentElement.classList.contains("omarchy") || document.documentElement.classList.contains("win") && !document.body.classList.contains("web")) ? VEIL_OFF_FLAT : VEIL_OFF;
 const unveil = (m) => { for (const p of ["opacity", "background-color", "backdrop-filter", "-webkit-backdrop-filter"]) m.style.removeProperty(p); };
 let modalReturnFocus = null, modalFormBase = "";
 function formValues(box) {
@@ -9343,7 +9351,7 @@ function openModal(content, quiet) {
   modalDone = null;
   modalOrigin = pressed && performance.now() - pressed.time < 1000 ? pressed : null;
   pressed = null;
-  m.animate([{ ...VEIL_OFF, offset: 0 }], { duration: 280, easing: "ease-out" });
+  m.animate([{ ...veilOff(), offset: 0 }], { duration: 280, easing: "ease-out" });
   if (calm()) { d.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160 }); return; }
   const to = d.getBoundingClientRect(), from = originRect(modalOrigin);
   const grow = d.animate(from ? [morphFrom(from, to), { transform: "none", clipPath: MORPH_REST }] : [{ transform: "translateY(24px) scale(.94)" }, { transform: "none" }], { duration: 440, easing: SPRING });
@@ -9403,7 +9411,7 @@ function closeModal() {
   const clip = d.style.clipPath || MORPH_REST;
   const shape = { duration: from ? 300 : 200, easing: IOS_EASE, fill: "forwards" };
   const moves = [
-    m.animate([VEIL_OFF], { ...shape, easing: "ease-out" }),
+    m.animate([veilOff()], { ...shape, easing: "ease-out" }),
     calm() ? d.animate([{ opacity: 0 }], { duration: 140, fill: "forwards" })
       : d.animate(from ? [{ transform: was || "none", clipPath: clip }, morphFrom(from, to)] : [{ transform: "translateY(14px) scale(.95)" }], shape),
   ];
@@ -9570,7 +9578,15 @@ function vertexOfDraft() {
 const decideOnly = (p) => !!p?.decide && !(p.chat || p.responses || p.anthropic || p.gemini);
 // OpenRouter lists its decision models apart
 // or one set to be asked on System One (axelburks)
-const decidesModel = (p, id) => !!p.decide && (decideOnly(p) || p.models?.find((m) => m.id === id)?.api === "decide" || (p.deciders ? p.deciders.includes(id) : id.split("/").some((s) => /^jev(?:-|$)/i.test(s))));
+const decidesModel = (p, id) => {
+  const same = !!draft && draft.id === p.id;
+  if (!((same ? draft.decide : undefined) ?? p.decide ?? "").trim()) return false;
+  if (decideOnly(p)) return true;
+  const api = same ? draft.modelPrefs?.[id]?.api : undefined;
+  const saved = p.models?.find((m) => m.id === id)?.api === "decide";
+  if (api !== undefined) return api === "decide" || !saved && (p.deciders ? p.deciders.includes(id) : id.split("/").some((s) => /^jev(?:-|$)/i.test(s)));
+  return saved || (p.deciders ? p.deciders.includes(id) : id.split("/").some((s) => /^jev(?:-|$)/i.test(s)));
+};
 // modelAPIs: those p has a URL for, if 2+ (01huadalang, Kayphoon), and
 // System One beside a conversation URL (axelburks)
 const modelAPIs = (p) => {
@@ -11537,7 +11553,7 @@ function renderModels(p) {
   const menu = (c, id) => {
     // a decision model is asked a System One question where the server
     // says its API takes one (decideTest)
-    const noTest = decidesModel(p, id) ? (p.decideTest ? "" : modelTestWhy({ modelTest: "decide" })) : modelTestWhy(p);
+    const noTest = decidesModel(p, id) ? (p.decideTest || !p.decide && !!draft && draft.id === p.id && !!(draft.decide || "").trim() ? "" : modelTestWhy({ modelTest: "decide" })) : modelTestWhy(p);
     if (!noTest) c.title = (c.title ? c.title + "\n" : "") + t("Right-click to test just this model");
     c.oncontextmenu = (e) => {
       e.preventDefault();
