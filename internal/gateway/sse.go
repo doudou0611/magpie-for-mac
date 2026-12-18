@@ -22,11 +22,20 @@ func readSSE(r io.Reader, fn func(event, data string) error) error {
 // wrote as a JSON line of its own is read as the data event it means
 // (bareErrors).
 func readSSEAlive(r io.Reader, fn func(event, data string) error, alive func()) error {
+	return readSSEViews(r, func(event string, data []byte) error { return fn(event, string(data)) }, alive)
+}
+
+// readSSEViews is readSSEAlive handing fn each event's data where it lies:
+// the bytes are the reader's own, good only until fn returns, for a reader
+// that keeps none of them past it (prevReplyIn), where the string made of
+// every event was thousands of copies of a long reply dropped unread.
+func readSSEViews(r io.Reader, fn func(event string, data []byte) error, alive func()) error {
 	if _, ok := r.(*bareErrorReader); !ok {
 		r = bareErrors(r)
 	}
 	// The scanner's buffer comes from a pool and goes back to it: no line
-	// is kept past the scan that read it (what fn is given is copied).
+	// is kept past the scan that read it (readSSEAlive copies what fn is
+	// given; readSSEViews' fn keeps none of it).
 	held := readSSELines.Get().(*[]byte)
 	defer readSSELines.Put(held)
 	sc := bufio.NewScanner(r)
@@ -40,7 +49,7 @@ func readSSEAlive(r io.Reader, fn func(event, data string) error, alive func()) 
 			event = ""
 			return nil
 		}
-		err := fn(event, string(data))
+		err := fn(event, data)
 		event, data, lines = "", data[:0], 0
 		if err == nil && alive != nil {
 			alive()
@@ -103,6 +112,12 @@ type sseWriter struct {
 	f     http.Flusher
 	begun bool
 	wrote time.Time // when the client was last written to
+	// answered: the error status the client was answered with in place
+	// of the stream, nothing of it begun (a Gemini stream's, geminiEncoder),
+	// and answeredSaid the error object it said, which the try is booked
+	// by as a frame's would be (its code and reason with its message)
+	answered     int
+	answeredSaid string
 	// member is the memberWriter beneath w, nil when there is none; an
 	// encoder names its model as it would (modelName)
 	member *memberWriter
