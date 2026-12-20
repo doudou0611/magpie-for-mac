@@ -6,10 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,17 +73,6 @@ func fakeGitHub(t *testing.T, up *atomic.Bool, asked *atomic.Int32) {
 		like("forker/opencode-claude-auth", map[string]any{"fork": true}),
 		like("old/opencode-old", map[string]any{"archived": true}),
 		like("magpie-community/plugins", nil))
-	// one page of the search, as GitHub cuts it
-	search := func(q url.Values) []byte {
-		per, _ := strconv.Atoi(q.Get("per_page"))
-		page, _ := strconv.Atoi(q.Get("page"))
-		from, to := min(max(page-1, 0)*per, len(items)), len(items)
-		if per > 0 {
-			to = min(from+per, len(items))
-		}
-		b, _ := json.Marshal(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items[from:to]})
-		return b
-	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		if q.URL.Path != "/search/repositories" {
 			reads.Add(1)
@@ -104,10 +91,10 @@ func fakeGitHub(t *testing.T, up *atomic.Bool, asked *atomic.Int32) {
 		}
 		if q.URL.Path == "/search/repositories" {
 			asked.Add(1)
-			if got := q.URL.Query().Get("q"); got != "topic:magpie-plugin archived:false fork:false" {
-				t.Errorf("searched %q", got)
-			}
-			w.Write(search(q.URL.Query()))
+			// one page of the search, as GitHub cuts it
+			code, b := searchAs(t, items, q.URL.Query())
+			w.WriteHeader(code)
+			w.Write(b)
 			return
 		}
 		if name, ok := strings.CutPrefix(q.URL.Path, "/npm/"); ok {
@@ -272,8 +259,8 @@ func TestTaggedRepos(t *testing.T) {
 	if l := taggedList(ctx); len(l) != 7 || asked.Load() != 2 {
 		t.Fatalf("ten minutes on: asked %d times, %d repos", asked.Load(), len(l))
 	}
-	if n := reads.Load() - before; n != 3 {
-		t.Fatalf("ten minutes on: %d reads, want flaky-entry's package.json, npm and entry again", n)
+	if n := reads.Load() - before; n != 4 {
+		t.Fatalf("ten minutes on: %d reads, want flaky-entry's magpie-plugin.json (none), package.json, npm and entry again", n)
 	}
 	asked.Store(1)
 
@@ -446,8 +433,9 @@ func TestTaggedReposSlowRead(t *testing.T) {
 	if x := has(l, "someone/word-guard"); len(l) != 7 || x == nil || x.Package != "@magpie-community/middleware-word-guard" {
 		t.Fatalf("asked again: %d repos, word-guard %+v", len(l), x)
 	}
-	// flaky-entry's package.json, npm and entry, as ten minutes on
-	if n := reads.Load() - before; n != 3 {
+	// flaky-entry's magpie-plugin.json (none), package.json, npm and
+	// entry, as ten minutes on
+	if n := reads.Load() - before; n != 4 {
 		t.Fatalf("asked again: %d reads", n)
 	}
 	taggedMu.Lock()

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/yetone/magpie/internal/coderun"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -362,6 +363,8 @@ func Main(v string) {
 func exit(code int) {
 	plugin.EndHosts()
 	provider.FlushQuotaHistory()                    // readings a command noted, not yet written
+	provider.FlushServed()                          // and the answers a gateway it ran noted
+	provider.FlushClientShapes()                    // and the headers its agents' requests went with
 	applog.Ended(fmt.Sprintf("exit code %d", code)) // the app's run, when this is one
 	endProcess(code)
 }
@@ -575,6 +578,13 @@ func run(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "mcp":
+			// One P: an MCP server an agent starts relays its lines to the
+			// gateway and waits on it, not on a core. Each agent session
+			// starts five or more, and on a P a core (GOMAXPROCS's
+			// default) each kept idle Ps' threads: on a test Mac with 18
+			// cores an idle one ran 13-15 threads and 18-19 MB of
+			// footprint, on one P 6-7 threads and 16 MB.
+			runtime.GOMAXPROCS(1)
 			if len(args) > 1 && args[1] == "browser" {
 				return browsermcp.Run(args[2:])
 			}
@@ -598,6 +608,9 @@ func run(args []string) error {
 			}
 			if len(args) > 1 && args[1] == "mailbox" {
 				return browsermcp.RunMailbox(args[2:])
+			}
+			if len(args) > 1 && args[1] == "hub" {
+				return browsermcp.RunHub(args[2:])
 			}
 			return imagemcp.Run(args[1:])
 		case "fast-tools": // what Antigravity's fast-tools plugin starts: its MCP server and SessionStart hook
@@ -710,7 +723,7 @@ func run(args []string) error {
 	// ran Desktop from the user's Claude.app, which then wouldn't open
 	// beside it (baranwang on X)
 	gateway.WhileServing = append(gateway.WhileServing, agent.KeepClaudeMagpieCurrent)
-	// and every agent's own telemetry off while Settings › Privacy says so,
+	// and every agent's own telemetry off while Settings › Privacy & Security says so,
 	// an agent found since too
 	gateway.WhileServing = append(gateway.WhileServing, agent.KeepTelemetryAllOff)
 	// and the Claude Code magpie downloaded for a machine with none (a

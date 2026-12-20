@@ -778,6 +778,9 @@ type AgentInstructions struct {
 	// theirs too, named for all of them; Agent is the one whose part the
 	// file holds (instrOwner), else the first.
 	Same []string `json:"same,omitempty"`
+	// SharedBy are the detected host agents that read this agent's shared
+	// folder when the agent itself isn't installed (#10798).
+	SharedBy []string `json:"sharedBy,omitempty"`
 }
 
 // InstructionsView is the Instructions page.
@@ -828,7 +831,7 @@ func (l *Library) instructionsView(targets []*Target, asleep []*agent.Agent) *In
 		keyOf[t.Agent.ID] = keys[len(keys)-1]
 		id := t.Agent.ID
 		ai := AgentInstructions{Agent: id, Name: t.Agent.Name, Icon: t.Agent.Icon, Path: t.Instructions,
-			On: slices.Contains(l.Instructions.Agents, id), Extra: readText(extraPath(id)), Profile: t.Profile}
+			On: slices.Contains(l.Instructions.Agents, id), Extra: readText(extraPath(id)), Profile: t.Profile, SharedBy: t.SharedBy}
 		file := instrText(t)
 		if o := own(file); o != "" {
 			ai.Own = strings.Count(o, "\n") + 1
@@ -1458,6 +1461,9 @@ func KeepLinked(ctx context.Context, interval time.Duration) {
 		// Claude Code's auto-compaction beside a bili plugin magpie
 		// installed before it kept it on
 		keepBiliCompact()
+		// the router's entry in Codex, as an address or a command, after
+		// a proxy was set or taken out (hubBridged)
+		keepHubBridged()
 		// rtk's folder in Codex's sandbox, for a Codex RTK was switched
 		// on for before magpie gave it one (rtk_codex_roots.go)
 		keepCodexRTKRoot()

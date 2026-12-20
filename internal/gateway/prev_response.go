@@ -69,6 +69,8 @@ type prevTurn struct {
 	// the provider and key whose reply the output is, as relayed
 	// (prevRoute), kept or not; empty for a translated reply
 	made string
+	// the id was given to two conversations (put): it names neither
+	twice bool
 }
 
 // prevChunk is one buffer kept turns' items lie in, counted in the
@@ -103,18 +105,47 @@ func (s *prevStore) get(k prevKey) (*prevTurn, bool) {
 		s.drop(e)
 		return nil, false
 	}
+	if t.twice {
+		return nil, false
+	}
 	s.order.MoveToFront(e)
 	return t, true
 }
 
-func (s *prevStore) put(t *prevTurn) {
-	if t.own > s.cap/2 {
-		return // one turn would push out nearly everything
+// continues is whether t is the conversation old is, taken on: old's
+// items are the first of t's. A turn kept again under its id (the same
+// reply read twice), or the next turn of its conversation under the
+// same id (an upstream whose ids repeat), is; another conversation's
+// turn under the id is not.
+func (t *prevTurn) continues(old *prevTurn) bool {
+	if old.twice || len(old.items) > len(t.items) {
+		return false
 	}
+	for i, it := range old.items {
+		if !bytes.Equal(it, t.items[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *prevStore) put(t *prevTurn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e, ok := s.m[t.key]; ok {
+		old := e.Value.(*prevTurn)
 		s.drop(e)
+		if s.now().Sub(old.at) <= s.ttl && !t.continues(old) {
+			// the id an upstream gave another conversation's turn too
+			// (one whose ids repeat, as a relay's chatcmpl-7): kept as
+			// naming neither, so a client that names it is told it
+			// isn't held rather than given the other's conversation
+			// (hnss on X)
+			t = &prevTurn{key: t.key, twice: true}
+		}
+	}
+	if !t.twice && t.own > s.cap/2 {
+		return // one turn would push out nearly everything
 	}
 	t.at = s.now()
 	s.m[t.key] = s.order.PushFront(t)
@@ -497,15 +528,15 @@ func previousResponse(w http.ResponseWriter, r *http.Request, from provider.Prot
 		// the answer note is wanted for a request naming none too
 		r = r.WithContext(context.WithValue(r.Context(), prevAskKey{}, ask))
 	}
-	sink := &conversationWriter{captureResponseWriter: &captureResponseWriter{
-		ResponseWriter: w, full: &spool{limit: prevReplyMax, pattern: "magpie-prevresp-*"},
-	}}
+	sink := &conversationWriter{captureResponseWriter: &captureResponseWriter{ResponseWriter: w}}
+	sink.events = newReplyEvents(&spool{limit: prevReplyMax, pattern: "magpie-prevresp-*"}, func() string { return sink.Header().Get("Content-Type") })
 	return sink, r, body, func() {
-		defer sink.full.discard()
-		if sink.status != 0 && sink.status != http.StatusOK || sink.full.cut() {
+		defer sink.events.sp.discard()
+		sink.events.end()
+		if sink.status != 0 && sink.status != http.StatusOK || sink.events.cut() {
 			return
 		}
-		reply, size, err := sink.full.open()
+		reply, size, err := sink.events.sp.open()
 		if err != nil || size == 0 {
 			return
 		}
@@ -563,20 +594,39 @@ func clientWholeHistory(fresh []json.RawMessage) bool {
 		return false
 	}
 	for _, raw := range fresh[:len(fresh)-1] {
-		var it map[string]json.RawMessage
-		if json.Unmarshal(raw, &it) != nil {
-			continue
-		}
-		if _, has := it["id"]; !has {
-			continue
-		}
-		var typ string
-		json.Unmarshal(it["type"], &typ)
-		if typ == "reasoning" || idOptional[typ] {
+		if typ, id := itemIDType(raw); id && (typ == "reasoning" || idOptional[typ]) {
 			return true
 		}
 	}
 	return false
+}
+
+// itemIDType is whether an input item, valid JSON (an element of a
+// request's decoded input, or one magpie made), names an id at its top,
+// and its type: what json.Unmarshal into a map read, a key as it
+// unquotes and the last of a key given twice, a type that isn't a string
+// "". Read off its keys in place: the map copied every item, and every
+// Codex turn (store off) went through its whole history so, ~10 ms and
+// the body's size again on a 2 MB request.
+func itemIDType(raw []byte) (typ string, id bool) {
+	raw = trimJSON(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return "", false
+	}
+	var tv []byte
+	eachMember(raw, func(key, val []byte) bool {
+		switch name, _ := keyName(key); string(name) {
+		case "id":
+			id = true
+		case "type":
+			tv = val
+		}
+		return true
+	})
+	if id && len(tv) > 0 && tv[0] == '"' {
+		typ, _ = unquoteJSON(tv)
+	}
+	return typ, id
 }
 
 // readFailure reads r, keeping the first error but EOF it gave.
@@ -708,10 +758,14 @@ func prevDelta(r *http.Request, p provider.Provider, body []byte) ([]byte, bool)
 		return body, false
 	}
 	items, ok := inputList(q["input"])
-	if !ok || len(items) != a.total || a.fresh > len(items) {
+	if !ok {
 		return body, false
 	}
-	in, err := json.Marshal(items[len(items)-a.fresh:])
+	cut, ok := prevCut(a, items, placedReasoning(r.Context()))
+	if !ok {
+		return body, false
+	}
+	in, err := json.Marshal(items[cut:])
 	if err != nil {
 		return body, false
 	}
@@ -726,6 +780,44 @@ func prevDelta(r *http.Request, p provider.Provider, body []byte) ([]byte, bool)
 		return body, false
 	}
 	return nb, true
+}
+
+// prevCut is where the client's new input starts in items, the
+// conversation magpie gave a.total items as the tries left it: false when
+// they changed it in number. A step withReasoningText gave its
+// placeholder reasoning (placedNoReasoning) has one item more, which
+// neither the client nor the upstream wrote: when placed, those are not
+// counted, and one leading a new item goes with it (#10684: a reply of a
+// call alone otherwise sent every turn after it whole).
+func prevCut(a *prevAsk, items []json.RawMessage, placed bool) (int, bool) {
+	if a.fresh > a.total {
+		return 0, false
+	}
+	if len(items) == a.total {
+		return a.total - a.fresh, true
+	}
+	if !placed || len(items) < a.total {
+		return 0, false
+	}
+	extra := 0
+	for _, it := range items {
+		if placedNoReasoning(it) {
+			extra++
+		}
+	}
+	if len(items)-extra != a.total {
+		return 0, false
+	}
+	cut := len(items)
+	for left := a.fresh; left > 0; cut-- {
+		if !placedNoReasoning(items[cut-1]) {
+			left--
+		}
+	}
+	for cut > 0 && placedNoReasoning(items[cut-1]) {
+		cut--
+	}
+	return cut, true
 }
 
 // prevRefused is an upstream's answer that it doesn't hold the previous
@@ -778,8 +870,13 @@ func prevElsewhere(r *http.Request, p provider.Provider, body []byte, force bool
 		return body
 	}
 	items, ok := inputList(q["input"])
-	if !ok || !a.clientWhole && len(items) != a.total {
+	if !ok {
 		return body
+	}
+	if !a.clientWhole {
+		if n, ok = prevCut(a, items, placedReasoning(r.Context())); !ok {
+			return body
+		}
 	}
 	if a.clientWhole {
 		// the whole conversation is the client's own replay: every item

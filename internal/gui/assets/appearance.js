@@ -19,8 +19,9 @@ window.lookPaint = async function () {
     if (!st) document.head.append((st = Object.assign(document.createElement("style"), { id: "lookCSS" })));
     st.textContent = r.css || "";
     if (r.mark) markApp(r.mark);
-    // the accent is in the panel's tint and the title bar too
-    if (typeof tintPanel == "function") tintPanel(0);
+    // shown everywhere in one frame (app.js themeSwap), the panel's tint and
+    // the title bar too
+    window.themeSwap?.();
   } catch { /* the look stays as drawn */ }
 };
 
@@ -46,7 +47,12 @@ window.drawLook = function (s, keep) {
   $("#reduceMotionSegs").replaceChildren(segsOO(s.reduceMotion, (v) => savePrefs({ ...keep, reduceMotion: v })));
   $("#birdSegs").title = t("magpie's bird hops on what is still loading; Off keeps it away, and magpie stops looking for it");
   $("#birdSegs").replaceChildren(segsOO(!s.noBird, (v) => savePrefs({ ...keep, noBird: !v })));
-  $("#savingsSegs")?.replaceChildren(segsOO(!s.noSavings, (v) => savePrefs({ ...keep, noSavings: !v }).then(() => window.routingSavedShown?.())));
+  // Routing savings reads On only while all of it shows: with a small
+  // card's × or the groups page's panel's Hide in force it reads Off, as
+  // their status line says to pick On here, which brings them back
+  // (settingsapi). It read On over a hidden panel, and On, picked
+  // already, looked like nothing to do (chen on Discord)
+  $("#savingsSegs")?.replaceChildren(segsOO(!s.noSavings && !s.noSavingsCard && !s.noSavingsPanel, (v) => savePrefs({ ...keep, noSavings: !v }).then(() => window.routingSavedShown?.())));
   drawAccent(s, keep);
   drawWallpaper(s);
 };
@@ -153,7 +159,7 @@ function colorPop(anchor, now, pick) {
 // on X), a drawn slider as the agents' effort one. Dragged, the page shows
 // it at once; let go, it is saved (appearance.go draws it from then on).
 // Increase contrast keeps the cards whole, so it rests there.
-const SHOWS = [8, 12, 16, 20, 24, 28, 32];
+const SHOWS = [10, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100];
 function wallShow(s) {
   const more = s.contrast === "more" || (!s.contrast && matchMedia("(prefers-contrast: more)").matches);
   const track = el("div", "eslide wall-show");
@@ -169,7 +175,8 @@ function wallShow(s) {
   rail.append(el("span", "fill"));
   track.append(rail, el("span", "knob"));
   const last = SHOWS.length - 1;
-  let saved = SHOWS.indexOf(s.wallpaperShow || 16), at = saved;
+  const cur = s.wallpaperShow || 16;
+  let saved = SHOWS.reduce((best, v, i) => (Math.abs(v - cur) < Math.abs(SHOWS[best] - cur) ? i : best), 0), at = saved;
   const body = document.body.style;
   const show = (i) => {
     at = i;
@@ -205,13 +212,74 @@ function wallShow(s) {
       commit();
     };
   }
-  show(saved < 0 ? (saved = 2) : saved);
+  show(saved);
   return track;
+}
+
+function askWallpaperFolder(s) {
+  const ed = el("div", "editor restore-ask wall-dir-ask");
+  const head = el("div", "ehead");
+  head.append(el("b", "", t("Background image folder")));
+  ed.append(head);
+  ed.append(el("p", "lib-confirm", t("Pick a folder on the computer or container running magpie. Each time magpie opens, a random PNG, JPEG, GIF or WebP image from it is used as the background.")));
+  const inp = input(s.wallpaperDir || "", "/wallpapers");
+  const err = el("p", "editor-error", "");
+  ed.append(...field(t("Folder path"), inp), err);
+  const bar = el("div", "bar");
+  const go = el("button", "text primary", t("Save"));
+  go.type = "button";
+  const submit = async () => {
+    const dir = inp.value.trim();
+    if (!dir) {
+      err.textContent = t("Enter a folder path");
+      inp.focus();
+      return;
+    }
+    go.disabled = true;
+    go.classList.add("busy");
+    err.textContent = "";
+    try {
+      prefs = await writingPrefs(api("appearance/wallpaper", { dir }));
+      if (state) state.settings = prefs;
+      closeConfirmAsk();
+      applyPrefs(prefs);
+      renderSettings();
+    } catch (x) {
+      go.disabled = false;
+      go.classList.remove("busy");
+      err.textContent = x.message;
+    }
+  };
+  go.onclick = (e) => { e.stopPropagation(); submit(); };
+  inp.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { e.preventDefault(); submit(); }
+    else if (e.key === "Escape") cancelAsk();
+  };
+  const cancel = el("button", "text", t("Cancel"));
+  cancel.type = "button";
+  cancel.onclick = cancelAsk;
+  bar.append(el("span", "grow"), cancel, go);
+  ed.append(bar);
+  confirmAsk = ed;
+  openModal(ed);
+  $("#modal").classList.add("lib");
+  inp.focus(NO_SCROLL);
+  inp.select();
 }
 
 function drawWallpaper(s) {
   const box = $("#wallpaperPick");
   if (!box) return;
+  const who = $("#wallpaperRow .who");
+  if (who) {
+    who.querySelector(".wall-dir")?.remove();
+    if (s.wallpaperDir) {
+      const sub = el("div", "sub wall-dir", s.wallpaperDir);
+      sub.title = s.wallpaperDir;
+      who.append(sub);
+    }
+  }
   const file = el("input");
   file.type = "file";
   file.accept = "image/png,image/jpeg,image/gif,image/webp";
@@ -234,10 +302,13 @@ function drawWallpaper(s) {
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     send({ data: btoa(bin) });
   };
-  const choose = el("button", "text", s.wallpaper ? t("Change") : t("Choose…"));
+  const folder = el("button", "text", t("Choose folder"));
+  folder.type = "button";
+  folder.onclick = () => (window.bootPrefs?.web ? askWallpaperFolder(s) : send({ chooseFolder: true }));
+  const choose = el("button", "text", t("Choose image"));
   choose.type = "button";
   choose.onclick = () => file.click();
-  if (!s.wallpaper) { box.replaceChildren(choose, file); return; }
+  if (!s.wallpaper) { box.replaceChildren(folder, choose, file); return; }
   const thumb = el("img", "wall-thumb");
   thumb.alt = "";
   thumb.src = "api/appearance/wallpaper?v=" + s.wallpaper;
@@ -245,5 +316,5 @@ function drawWallpaper(s) {
   const remove = el("button", "text", t("Remove"));
   remove.type = "button";
   remove.onclick = () => send({ remove: true });
-  box.replaceChildren(wallShow(s), thumb, choose, remove, file);
+  box.replaceChildren(wallShow(s), thumb, folder, choose, remove, file);
 }
