@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -215,8 +216,9 @@ const usage = `magpie — one place to pick every agent's model
   magpie tools [<name>]           the tools magpie's MCP servers give agents (images, vision, web search, plugins'), with their parameters
   magpie tool <name> [--<param> <value>…] [<words>] [-o <file|folder>] [--json]   call one through the running magpie; an image or video it makes is saved
   magpie usage [today|7d|30d|all] tokens and cost per agent, model and subscription account (30d)
-  magpie usage --csv [--account <name>] [--provider <id>] [today|7d|30d|all]   every request as CSV (or one account's, one provider's): the model asked for, sent and served, tokens, cost, time, status, account
-  magpie usage [--csv [--account <name>] [--provider <id>]] --last <dur>|--days <n>   the same for a window ending now (24h, 90m, 1.5 days), not from a midnight
+  magpie usage --csv [today|7d|30d|all]   every request as CSV: the model asked for, sent and served, tokens, cost, time, status, account
+  magpie usage [--csv] [--agent <id>] [--key <gateway key>] [--model <id>] [--provider <id>] [--account <name>]   only the calls every filter given keeps
+  magpie usage [--csv] --last <dur>|--days <n>   the same for a window ending now (24h, 90m, 1.5 days), not from a midnight
   magpie sessions [--model <m>] [--folder <f>] [--json]   the latest Claude Code, Codex, OpenCode and Pi sessions, with what each cost
   magpie sessions --days N|today|all [--model <m>] [--folder <f>] [--json]
                                   what every session spent, day by day, with the top models and folders (7 days)
@@ -968,6 +970,15 @@ func run(args []string) error {
 		if f := fieldForValue(a, args[1]); f != nil {
 			return set(a, f.Key, args[1])
 		}
+		// a plain word that is no field, and no model in the agent's list,
+		// is refused, not written as its model: `magpie codex provider`
+		// wrote model = "provider" (#10923, JJasonSun). A model id of the
+		// user's own has a digit, a dash or a slash (claude-opus-4-5,
+		// deepseek-chat) and is still set; so is any word after the
+		// field's name, magpie codex model <word>
+		if m := a.Fields[0]; m.Key == "model" && plainWord(args[1]) && !modelAlias(a, args[1]) && !a.Offers(m.Key, args[1]) {
+			return fmt.Errorf("%s is no field of %s's and no model in its list: nothing was changed\n  magpie models %s lists the models magpie gives it; magpie %s model %s sets it as the model anyway", args[1], a.Name, a.ID, a.ID, args[1])
+		}
 		return set(a, a.Fields[0].Key, args[1])
 	case 3:
 		value := args[2]
@@ -1145,6 +1156,12 @@ func goneDefault(id string, g agent.Gone, err error) error {
 		return fmt.Errorf("%s's plugin is gone, and magpie couldn't put its config back: %w", id, err)
 	}
 	return nil
+}
+
+// plainWord says w is letters alone, as a command or a field is named
+// and a model's id rarely is (Claude Code's opus is an alias of its model).
+func plainWord(w string) bool {
+	return w != "" && !strings.ContainsFunc(w, func(r rune) bool { return !unicode.IsLetter(r) })
 }
 
 func fieldForValue(a *agent.Agent, v string) *agent.Field {
