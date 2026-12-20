@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'New version without v, e.g. 0.2.1'
+        description: "Version without v: upstream yetone/magpie main's, e.g. 0.1.6960"
         type: string
         required: true
       use_macos_15:
@@ -45,19 +45,21 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Require a new version
+      - name: Require an upstream version not released here yet
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$MAGPIE_MAC_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/releases" > "$RUNNER_TEMP/releases.json"
+          # Versions follow yetone/magpie's main: only a version upstream has
+          # released is a build to make here, and only once.
+          gh api "repos/yetone/magpie/releases/tags/v$MAGPIE_MAC_VERSION" > /dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
           python3 - "$RUNNER_TEMP/releases.json" <<'PY'
-          import json, os, re, sys
-          def parts(v):
-              return tuple(map(int, v.lstrip('v').split('.')))
-          versions = [v['tag_name'] for v in json.load(open(sys.argv[1])) if not v['draft'] and not v['prerelease']]
-          if any(parts(v) >= parts(os.environ['MAGPIE_MAC_VERSION']) for v in versions if re.fullmatch(r'v\d+\.\d+\.\d+', v)):
-              raise SystemExit('Choose a version newer than the published releases')
+          import json, os, sys
+          want = 'v' + os.environ['MAGPIE_MAC_VERSION']
+          published = [v['tag_name'] for v in json.load(open(sys.argv[1])) if not v['draft']]
+          if want in published:
+              raise SystemExit(want + ' is already published here')
           PY
       - name: Build SwiftUI app
         if: ${{ !inputs.signed_candidate }}

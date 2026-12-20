@@ -68,9 +68,33 @@ function read() {
             }
         }
     }
+    // A page the use-for picks left out waits under "More features" at the
+    // sidebar's foot (usefor.js); the native sidebar draws no web button of
+    // its own. The fold comes as a heading that opens it, a row as its Open
+    // button, so those pages stay a click away here as they do in a browser.
+    function more() {
+        const box = one(".uf-more");
+        if (!box || !visible(box)) return;
+        const head = box.querySelector(".uf-more-h");
+        if (head && visible(head))
+            items.push(choice(head, "heading", words(head.querySelector("span")), "more"));
+        const list = box.querySelector(".uf-more-list");
+        if (!list || list.hidden) return;
+        for (const row of all(".uf-more-row", list)) {
+            if (!visible(row)) continue;
+            const open = row.querySelector("button.text");
+            const view = row.dataset.view || "";
+            if (!open || !view) continue;
+            const item = choice(open, "route", words(row.querySelector(".uf-more-n")) || view, view);
+            item.selected = !!one(`#nav button[data-view="${view}"]`)
+                ?.matches(".on,.cur,[aria-current=page],[aria-selected=true],[aria-pressed=true]");
+            items.push(item);
+        }
+    }
     if (!panel) {
         nav(one("#nav"));
         if (side) nav(one(".side-foot"));
+        more();
     } else {
         for (const b of all("#ptabs button[data-ptab]").filter(visible))
             items.push(choice(b, "route", words(b.querySelector("span")), b.dataset.ptab));
