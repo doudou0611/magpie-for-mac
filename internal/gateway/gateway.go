@@ -3144,6 +3144,14 @@ func (s *Server) countOn(w http.ResponseWriter, r *http.Request, p provider.Prov
 			break // its minute filled since: nobody rests, the estimate answers
 		}
 		if err != nil {
+			if errors.Is(err, plugin.ErrTooManyCalls) {
+				if next := nonPluginCandidates(counts[i+1:]); len(next) > 0 {
+					counts = append(counts[:i+1:i+1], next...)
+					continue
+				}
+				writeForwardError(w, provider.Anthropic, c.p, err)
+				return
+			}
 			if r.Context().Err() == nil {
 				s.restAfter(c, http.StatusBadGateway, nil, []byte(err.Error()))
 				if i+1 < len(counts) {
@@ -6301,6 +6309,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// stream's error; logged apart from the vendor's own errors
 			call.Status, call.Error, call.Usage.ErrType = hw.status, c.p.Name+": "+hw.looped, loopErrType
 		}
+		call.Error = c.p.MaskError(call.Error)
 		if wentAt = sent; at.set {
 			wentAt = at.effort
 		}
@@ -7095,17 +7104,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// for the same room, so none rests, none is asked next, nor this
 		// one again after a moment. Another provider left is asked
 		noRoom := hw.failed() && claudeNoRoom(hw.code(), hw.errBody())
-		if protected || zdr || noRoom {
+		// no free local plugin-host call/stream slot within streamWait
+		// (#10946): local capacity, never the provider's fault, and every
+		// plugin candidate shares the same host, so none rests, no other
+		// plugin is asked next, nor this one retried in place; any
+		// non-plugin candidate left in the group may still answer
+		pluginNoRoom := hw.failed() && pluginHostNoRoom(hw.code(), hw.errBody())
+		if protected || zdr || noRoom || pluginNoRoom {
 			if other == nil {
 				other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
 			}
 			try.Fail = failOther
+			if pluginNoRoom {
+				try.Fail = failLocalCapacity
+			}
 			left := elsewhere(cands[i+1:], c)
 			if zdr {
 				left = notMates(cands[i+1:], c)
+			} else if pluginNoRoom {
+				left = nonPluginCandidates(cands[i+1:])
 			}
 			if len(left) > 0 {
-				if !noRoom {
+				if !noRoom && !pluginNoRoom {
 					try.Fail = failShape
 				}
 				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
@@ -7117,7 +7137,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			last = true
 		}
 		// nor is it asked again after a moment
-		protected = protected || zdr || noRoom
+		protected = protected || zdr || noRoom || pluginNoRoom
 		if !hw.passing && !hw.refused && hw.failed() && regionRefused(hw.code(), wordsOf(hw.errBody())) {
 			// the vendor refused the model for where the request came from
 			// (regionWords). Once, it may be the edge a kept-alive
@@ -7261,6 +7281,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			try.Fail = failOther
 			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 			skipped = append(skipped, c.label()+": "+call.Error)
+			continue
+		}
+		if !last && hw.failed() && (hw.sessionRequired || sessionIDRequired(hw.code(), hw.errBody())) {
+			// Command Code refused the request for lacking a session id (#10934):
+			// another provider in the group may answer, and neither the key nor
+			// the account is at fault, so none rests and other candidates on the
+			// same provider are asked last.
+			if other == nil {
+				other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
+			}
+			try.Fail = failOther
+			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+			skipped = append(skipped, c.label()+": "+call.Error)
+			var same, diff []candidate
+			for _, x := range cands[i+1:] {
+				if x.p.ID == c.p.ID {
+					same = append(same, x)
+				} else {
+					diff = append(diff, x)
+				}
+			}
+			copy(cands[i+1:], append(diff, same...))
 			continue
 		}
 		if !last && hw.failed() && hw.wantWhole && strings.HasPrefix(hw.failMsg, incompleteReply) {
@@ -7907,7 +7949,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// ends when it would
 			// WorkBuddy's 400 11133 is the model's moment, and rests
 			// nobody here either (wbModelState)
-			if (try.Fail == failVerify || try.Fail == failRestricted || strictAlone && try.Rest == nil) && !held && !heldRestricted && !hw.modelState {
+			if (try.Fail == failVerify || try.Fail == failRestricted || strictAlone && try.Rest == nil) && !held && !heldRestricted && !hw.modelState && !hw.sessionRequired && try.Fail != failLocalCapacity {
 				// the last one left rests too, for the app to show and the
 				// next requests to be held
 				rest := s.restAfter(c, call.Status, hw.header, []byte(call.Error))
@@ -8296,9 +8338,11 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 	if relay && !keep && itemsOff() {
 		relay, ownAPI = false, true
 	}
-	// and a backend that turned a request for one body away because it
-	// only streams (stream_only.go) is asked streamed, translated
-	streamOnly := (from == provider.Chat || from == provider.Responses) && !streamOf(body) && !s.fits(p.ID, streamOnlyRefused(model), from)
+	// a provider set to stream=only (StreamOnly, #10980), or a backend that
+	// turned a request for one body away because it only streams
+	// (stream_refused.go), is asked streamed, translated
+	streamOnly := !streamOf(body) && (p.AsksStreamOnly() ||
+		(from == provider.Chat || from == provider.Responses) && !s.fits(p.ID, streamOnlyRefused(model), from))
 	if relay && !keep && streamOnly {
 		relay, ownAPI = false, true
 	}
@@ -8702,6 +8746,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// (thinkingNeededRefusal): that type it keeps, unless its upstream
 		// turned "enabled" away since (adaptiveNeededRefusal)
 		body = s.thinkingAsTaken(p, body)
+		body = withThinkingBudget(body)
 		// display is Claude's: pi-ai (DeepSeek Harness) asks it of every
 		// model that reasons, and Alibaba Cloud's Qwen turns it away
 		body = withoutForeignDisplay(body)
@@ -8754,7 +8799,8 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// derived only for a provider that sends it: Mistral's affinity, or a
 	// header or extraBody value naming it. Elsewhere nothing reads it: an
 	// empty Session expands nowhere (provider.SentHeaders)
-	conv := provider.Conversation{Session: sessionOf(in), Subagent: subOf(in)}
+	namedSession := sessionOf(in)
+	conv := provider.Conversation{Session: namedSession, Subagent: subOf(in)}
 	if conv.Session == "" && (isMistral(p) || p.NamesConversation(ctx)) {
 		conv.Session = conversationID(in, body)
 	}
@@ -8865,6 +8911,9 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	req.Header.Set("User-Agent", userAgentFor(p, orcaUAAsTUI(ua)))
 	if v := mistralAffinity(p, in, conv.Session); v != "" {
 		req.Header.Set(mistralAffinityHeader, v)
+	}
+	if v := commandCodeSession(p, in, body, namedSession, conv.Session); v != "" {
+		req.Header.Set(provider.CommandCodeSessionHeader, v)
 	}
 	if to == provider.Anthropic {
 		req.Header.Set("anthropic-version", "2023-06-01")
@@ -9185,7 +9234,44 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// the stream it was asked as, built from the whole reply
 		res = streamedWhole(to, res)
 	}
-	return res, nil
+	// a vendor that repeats the key it was sent in its refusal: the key
+	// masked before anything reads the refusal, so neither the agent (or
+	// a key holder on another computer) told the vendor's words, nor the
+	// usage log, nor a rest's saved words, holds it (#9733)
+	return keyUnsaid(p, res), nil
+}
+
+// keyUnsaidMax is as much of a refusal as keyUnsaid reads to mask the key
+// in: a refusal is a few KB; what is past this goes on as it came.
+const keyUnsaidMax = 1 << 20
+
+// keyUnsaid is res with the provider's key, wherever a refusal (a status
+// of 400 or more) repeats it, as provider.Mask shows it.
+func keyUnsaid(p provider.Provider, res *http.Response) *http.Response {
+	if res == nil || res.Body == nil || res.StatusCode < 400 || p.Key == "" {
+		return res
+	}
+	head, err := io.ReadAll(io.LimitReader(res.Body, keyUnsaidMax))
+	masked := head
+	if m := p.MaskError(string(head)); m != string(head) {
+		masked = []byte(m)
+	}
+	rest := res.Body
+	var tail io.Reader = rest
+	if err != nil {
+		tail = errReader{err}
+	}
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(masked), tail), rest}
+	if len(masked) != len(head) {
+		res.ContentLength = -1
+		if res.Header != nil {
+			res.Header.Del("Content-Length")
+		}
+	}
+	return res
 }
 
 // countsTokens is a path that only counts a request's tokens (Anthropic's
@@ -9857,7 +9943,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	}
 	res, err := s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header)
 	if err != nil {
-		return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+		return writeForwardDone(w, proto, p, err)
 	}
 	if res.StatusCode == http.StatusBadRequest && (proto == provider.Chat || proto == provider.Gemini) && (signaturesReach(p, proto, upstream) || proto == provider.Chat && bodyHasBytes(body, thoughtSignatureField)) {
 		// a signature Google won't take (signatureRefused), one given
@@ -9882,7 +9968,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			if !bytes.Equal(bare, body) {
 				body = bare
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 			}
 		}
@@ -9899,7 +9985,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				s.markUnfit(p.ID, budgetRefused(model), proto)
 				body = next
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 			}
 		}
@@ -9929,7 +10015,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				remote.refused()
 			}
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 		}
 	}
@@ -9942,7 +10028,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		prevDeltaIgnored(p, "answered a turn without naming the response it followed")
 		body = sentWhole
 		if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-			return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+			return writeForwardDone(w, proto, p, err)
 		}
 	}
 	if proto == provider.Responses {
@@ -9963,7 +10049,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			deepseekSwapped = false
 			body = preDeepSeek
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 			if res.StatusCode < 400 {
 				s.markUnfit(p.ID, deepseekWebToolsRefused(model), proto)
@@ -10009,7 +10095,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		}
 		body = nb
 		if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-			return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+			return writeForwardDone(w, proto, p, err)
 		}
 		if res.StatusCode < 400 {
 			s.markUnfit(p.ID, mark, proto)
@@ -10026,7 +10112,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		if nb, names, toolless := withHistoryTools(proto, body); len(names) > 0 && refusesHistoryTools(b, names, toolless) {
 			body = nb
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 			if res.StatusCode < 400 {
 				s.markUnfit(p.ID, historyToolsRefused, proto)
@@ -10050,7 +10136,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, clientSearchRefused)
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10064,7 +10150,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, additionalToolsItem)
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10117,7 +10203,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, prefillRefused(model))
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10129,7 +10215,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, rootUnionRefused(model))
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10141,7 +10227,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, requiredNullRefused)
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10153,7 +10239,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, toolStrictRefused)
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10167,7 +10253,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 					refused = append(refused, passthroughRefused(f))
 					body = nb
 					if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-						return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+						return writeForwardDone(w, proto, p, err)
 					}
 					continue
 				}
@@ -10184,7 +10270,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, reasoningTextRefused(model))
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10203,7 +10289,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, bareReasoningRefused(model))
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10218,7 +10304,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, idlessReasoningRefused(model))
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10233,7 +10319,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, citationOffsetRefused(model))
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10247,7 +10333,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				refused = append(refused, itemIDsRefused(model))
 				body = nb
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 				continue
 			}
@@ -10266,7 +10352,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			refused = append(refused, imageToolRefused)
 			body = nb
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 			continue
 		}
@@ -10282,7 +10368,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		}
 		body = withoutMessageReasoning(body, ms)
 		if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-			return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+			return writeForwardDone(w, proto, p, err)
 		}
 	}
 	if res.StatusCode < 400 {
@@ -10309,13 +10395,13 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			s.markUnfit(p.ID, refused, proto)
 			offRetried = true
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(withBodyEffort(proto, body, onEffort(p, model))), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 		} else if proto == provider.Chat && mandatoryReasoning.Match(b) {
 			if nb, ok := withoutReasoningOff(body); ok {
 				offRetried = true
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 			}
 		}
@@ -10334,7 +10420,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 					at.effort, at.set = to, true
 				}
 				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
-					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+					return writeForwardDone(w, proto, p, err)
 				}
 			}
 		}
@@ -10364,7 +10450,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 				again = withFields(body, map[string]any{"reasoning_effort": onEffort(p, model)})
 			}
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(again), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 		}
 	}
@@ -10377,7 +10463,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		if toolsWithoutEffort.Match(b) && !s.servesElsewhere(p, model, proto) && !s.turnedAway(p, model, "none", proto) {
 			off, err := s.forward(r.Context(), p, proto, model, path, p.Prepare(withBodyEffort(proto, body, "none")), r.Header)
 			if err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 			ob, _ := io.ReadAll(io.LimitReader(off.Body, 1<<20))
 			off.Body.Close()
@@ -10408,12 +10494,12 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// between_tools in place of disabled (#1454)
 		if nb, ok := withBetweenTools(body); ok && asksBetweenTools.Match(b) {
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 		} else if nb, ok := withoutThinkingOff(body); ok && refusesThinkingOff(b) {
 			s.markUnfit(p.ID, offRefused(model), proto)
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(withLeastEffort(p, model, nb)), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 		} else if nb, ok := withThinkingEnabled(body); ok && thinkingNeededRefusal.Match(b) {
 			// thinking left out or off, turned away by an upstream that
@@ -10422,13 +10508,13 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			// from then on
 			s.markThinkingNeeded(p, proto, model, upstream)
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(withLeastEffort(p, model, nb)), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 		} else if nb, ok := withoutSampling(body); ok && samplingDeprecated.Match(b) {
 			// a Claude by a name samplingAsTaken doesn't know refusing
 			// temperature, top_p or top_k (#1454)
 			if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(nb), r.Header); err != nil {
-				return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				return writeForwardDone(w, proto, p, err)
 			}
 		}
 	}
@@ -12354,6 +12440,37 @@ func mistralAffinity(p provider.Provider, in http.Header, session string) string
 	return hex.EncodeToString(sum[:16])
 }
 
+// commandCodeSession returns the CommandCode-Session-Id header value for an
+// API-key request to Command Code's Provider API (#10934): the caller's own
+// CommandCode-Session-Id, else any agent session header (sessionOf, then
+// OpenCode 2's x-opencode-session-id), else the request body's
+// prompt_cache_key, else the deterministic conversation id derived from the
+// opening turn. Normalized to printable ASCII 1..256 chars. Empty for other
+// providers and subscription plugins. User-configured provider headers run
+// after this in Sign and win.
+func commandCodeSession(p provider.Provider, in http.Header, body []byte, namedSession, convSession string) string {
+	if !p.IsCommandCodeAPI() {
+		return ""
+	}
+	if v := provider.CommandCodeSessionValue(in.Get(provider.CommandCodeSessionHeader)); v != "" {
+		return v
+	}
+	seed := namedSession
+	if seed == "" {
+		seed = sessionOf(in)
+	}
+	if seed == "" {
+		seed = strings.TrimSpace(in.Get("x-opencode-session-id"))
+	}
+	if seed == "" {
+		seed = strings.TrimSpace(topGet(body, "prompt_cache_key").String())
+	}
+	if seed == "" {
+		seed = cmp.Or(convSession, conversationID(in, body))
+	}
+	return provider.CommandCodeSessionValue(seed)
+}
+
 // withMistralCacheKey gives a Chat or Responses body bound for Mistral the
 // prompt_cache_key Mistral routes a conversation by to where its prompt is
 // cached (daoche_wuzui on X: poor cache hits). The key is a hash of the
@@ -13069,7 +13186,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		}
 	}
 	if err != nil {
-		return writeError(w, from, 502, nameOnce(p, err.Error())), err.Error()
+		return writeForwardError(w, from, p, err)
 	}
 	defer res.Body.Close()
 	u.RequestID = requestID(res.Header)
@@ -14160,7 +14277,7 @@ func developerAsSystem(body []byte) []byte {
 var sessionHeaders = canonicalKeys(
 	"x-opencode-session", "x-session-affinity", "x-session-id",
 	"session_id", "session-id", "x-claude-code-session-id",
-	"x-conversation-id", "x-deepseek-harness-session-id",
+	"x-conversation-id", "x-deepseek-harness-session-id", "agent-session-id",
 	"x-mavis-session-id", grokSessionHeader, claudeSessionHeader,
 )
 
@@ -15208,6 +15325,34 @@ func toldFail(o *Try) string {
 		return failOverloaded
 	}
 	return failure(o.Status, []byte(o.Error))
+}
+
+// writeForwardError writes a transport or local host error returned by
+// s.forward / s.forwardTranslated. A local plugin host capacity refusal
+// (plugin.ErrTooManyCalls, #10946) returns 503 Service Unavailable naming
+// local capacity instead of 502 Bad Gateway blaming the provider.
+func writeForwardError(w http.ResponseWriter, proto provider.Protocol, p provider.Provider, err error) (int, string) {
+	if errors.Is(err, plugin.ErrTooManyCalls) {
+		msg := err.Error()
+		return writeError(w, proto, http.StatusServiceUnavailable, msg), msg
+	}
+	msg := err.Error()
+	return writeError(w, proto, http.StatusBadGateway, nameOnce(p, msg)), msg
+}
+
+func writeForwardDone(w http.ResponseWriter, proto provider.Protocol, p provider.Provider, err error) (int, string, bool) {
+	st, msg := writeForwardError(w, proto, p, err)
+	return st, msg, true
+}
+
+func nonPluginCandidates(cs []candidate) []candidate {
+	var out []candidate
+	for _, x := range cs {
+		if !x.p.IsPlugin() {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // saidOverloaded says a failure is the vendor too busy for the request:

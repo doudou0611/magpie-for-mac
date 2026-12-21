@@ -252,7 +252,7 @@ func itemsOf(b backup.Bundle, p string) map[string]item {
 	switch p {
 	case "providers":
 		flatten(out, "provider", syncedProviders(b.Providers))
-		flatten(out, "group", b.Groups)
+		flatten(out, "group", syncedGroups(b.Groups))
 		if b.Searches != nil {
 			flatten(out, "search", *b.Searches)
 		}
@@ -358,7 +358,7 @@ func itemsOf(b backup.Bundle, p string) map[string]item {
 }
 
 // agentNames are the agents whose own settings go, as their makers name them.
-var agentNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "pi": "Pi"}
+var agentNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "pi": "Pi", "omp": "omp"}
 
 // filesDigest is a digest of a plugin's carried files, "" for none: a
 // change to one of them is a change to the plugin.
