@@ -22,6 +22,8 @@ null means this view can't run it (not declared, a shared copy, or a capability 
 Who views it: a page opens on this computer, from magpie, and its viewer is its owner; db, assets and sample keep their data in magpie here. A link the user shares on usemagpie.ai shows a copy of the page to anyone with it. There db, user and room work for its visitors: they sign in on the link's page (level "interact", guest: true), and one not signed in only views (level "view", not in the room). Every other capability but permissions resolves null there, so a page that may be shared works without them (show the data the version embeds, or say it is read-only).
 
 Values from db, a model's answer or a file are never markup: set them with textContent, or escape & < > " ' before they join HTML.
+
+Offline bundled libraries (served from magpie, no internet required): /a/_libs/chart.js (Chart / MagpieChart), /a/_libs/grid.js (MagpieGrid), /a/_libs/mermaid.js (mermaid / MagpieMermaid), /a/_libs/marked.js (marked / MagpieMarked), plus /a/_libs/manifest.json (and any extra scripts placed in ~/.magpie/artifacts/_libs/).
 `
 
 var guideCaps = []struct{ name, text string }{
@@ -179,15 +181,88 @@ Declare {"room": {}} (add {"followView": true} for room.follow()). Sending on a 
 Topics and room names: ^[a-z][a-z0-9_.-]{0,47}$ (a room may start with a digit). data and the merged presence are JSON, 4096 bytes and 8 deep at most; about 40 messages a second, past which they are dropped. A page is in 16 named rooms at most.
 What is heard is untrusted (anyone with the link): presence is never authority, and set it with textContent.
 Codes (on emit, presence, join, and on's and onPeers' onError): invalid_argument, not_permitted (the topic isn't open to this viewer's level), rate_limited, limit_reached, upstream_error, revoked (the artifact was deleted).`},
+	{"paste", `paste: read text or an image from the viewer's clipboard on a viewer click. magpie's viewer asks the viewer once per artifact.
+Declare {"paste": {}}.
+  const paste = await claude.use("paste")   // null in a shared copy or outside the viewer
+  const {text, image, imageAlt} = await paste.read()   // image is a Blob when present
+Codes: empty (nothing to paste), not_granted (refused, or read() not called from a click), unavailable.`},
+	{"network", `network: declares external origins the page reaches (disclosed to the viewer in Permissions).
+Declare {"network": {"origins": ["https://api.example.com"]}} (up to 32 http/https origins).
+  const net = await claude.use("network")
+  await net.origins()   // ["https://api.example.com"]`},
+	{"reads", `reads: read-only access and live snapshots of another local artifact's db.
+Declare {"reads": {"sources": {"inventory": "<artifact-id-or-url>"}}} (or {"aliases": ["..."]}; up to 32 aliases).
+  const reads = await claude.use("reads")
+  const inv = reads.source("inventory")   // throws TypeError for undeclared aliases
+  const snap = await inv.doc("items/a").get()
+  const qs = await inv.collection("items").where("active", "==", true).orderBy("name").limit(50).get()
+  const off = inv.collection("items").onSnapshot((qs) => render(qs.docs), (err) => show(err))
+Read-only: no set/update/delete/add. Codes: invalid_argument, not_granted, unavailable.`},
+	{"embed", `embed: embed pinned components or other local artifacts inside the page via <artifact-embed src="..."> or embed.render(el, target).
+Declare {"embed": {}} (or {"embed": {"frames": true, "pins": [{"uuid": "...", "path": "_dep/0/"}]}}).
+  const embed = await claude.use("embed")
+  await embed.list()                          // pinned components
+  const h = await embed.render(el, {slug: "<id-or-url>"})   // {status, onStatus, onMessage, update, remove, chip, zooms}
+  // Declarative custom element: <artifact-embed src="<id-or-url>"></artifact-embed> (dispatches "claude:embed" with detail.state: loading|ready|error|unresolved)`},
+	{"ui", `ui: native viewer controls and custom elements (<claude-share>, <claude-comment>, <claude-people>, <claude-header>, <claude-composer>) bridged to the viewer shell.
+Declare {"ui": {}} (add {"composer": true} for <claude-composer>).
+  const ui = await claude.use("ui")
+  const ctl = await ui.comment({at: btn, change: (s) => ...})   // {set({open, menu, list}), release()}
+  await ui.share({at: btn, change: (s) => ...})
+  await ui.people({at: btn, change: (s) => ...})
+  await ui.composer({in: host, grows: "up", change: (s) => ...})`},
+	{"trace", `trace: provenance tagging for DOM elements and canvases (data-path, data-field, and lazy data-trace-* attributes when inspecting).
+Declare {"trace": {}}.
+  const trace = await claude.use("trace")
+  trace.shows(docRef, "title").on(el)
+  trace.from([refA, refB]).writes(outRef).with({label: "Total"}).on(el)
+  trace.inspecting(); const off = trace.onInspect((on) => ...)`},
+	{"session", `session: persistent per-artifact multi-turn AI conversation threads backed by magpie's providers.
+Declare {"session": {}}.
+  const session = await claude.use("session")
+  const chat = session.open("main")   // omit thread name to see all threads
+  const off = chat.onMessages((msgs, problem) => render(msgs))   // live streaming updates
+  await chat.warm()
+  await chat.send("Summarize the board")
+  await chat.stop()
+Codes: invalid_request, rate_limited, unavailable, upstream_error.`},
+	{"endpoints", `endpoints: custom OpenAPI HTTP endpoints backed by a sandboxed JS handler (_endpoints.js or entry) with db access.
+Declare {"endpoints": {"openapi": "3.1.0", "paths": {"/items": {"get": {}, "post": {}}}}}.
+  const ep = await claude.use("endpoints")
+  const spec = await ep.openapi()
+  const res = await ep.fetch("/items", {method: "POST", query: {filter: "open"}, body: {name: "Milk"}})   // standard Response
+Codes: invalid_request, tool_error, cancelled, upstream_error.`},
+	{"server", `server: local-first sync engine with journal, offline unsent queue, computed projections, collaborative text, and scoped files.
+Declare {"server": {}} (optional {"scope": "artifact" | "viewer" | "room", "entry": "_server.js"}).
+  const srv = await claude.use("server")
+  await srv.journal.append({kind: "set", key: "count", value: 1})
+  srv.computed.get("count"); srv.unsent.count(); await srv.sync()
+  await srv.text.splice("notes", 0, 0, "Hello"); srv.text.onChange("notes", fn)
+  await srv.files.put("draft.txt", "hi"); await srv.files.list()`},
+	{"call", `call: full-duplex voice conversation session with page tools, audio/screen/camera sharing, and live events.
+Declare {"call": {}} (optional {"voice": "buttery" | "airy" | "glassy" | "rounded", "canShare": true}).
+  const call = await claude.use("call")
+  await call.start({prompt: "You are a helpful tutor", voice: "buttery", tools: [...]})
+  call.onState(({state}) => ...); call.onUser(fn); call.onReply(fn); call.onReplyText(fn); call.onWord(fn); call.onEnd(fn)
+  await call.type("Hello"); await call.interrupt(); await call.mute(true); await call.share("screen"); await call.end()`},
+	{"desktop", `desktop: native Magpie standalone desktop window & OS bridge with 3-tier permissions (Default / App / Full Computer Access).
+Declare {"desktop": {}} (optional {"title": "...", "width": 1000, "height": 700}).
+  const d = await claude.use("desktop")
+  await d.fs.writeFile("state.json", "{}"); await d.os.platform(); await d.window.setBounds({width: 900, height: 640})
+  await d.notification.show({title: "Done", body: "Saved"}); await d.screen.getAllDisplays()
+  await d.shell.openPath(p); await d.globalShortcut.register("CmdOrCtrl+Shift+K", fn)
+  await d.Menu.setApplicationMenu([...]); await d.tray.set({title: "App"}); await d.app.dock.setBadge("3")
+  d.childProcess.exec("echo hi"); d.pty.spawn("sh", []); await d.install.request()`},
 	{"permissions", `permissions: built in, never declared.
   const p = await claude.use("permissions")
   await p.state("db")          // "granted" for what the page declared, else "unavailable"
   await p.state("dictation")   // "prompt" until the viewer answers, then "granted" or "denied"
+  await p.state("camera")      // browser device permissions (camera, microphone, geolocation, midi, motion, screenshare, speech) and paste: "prompt" | "granted" | "denied"
   await p.state("mcp:github")  // the same for one MCP server; "mcp" is every server in the manifest
   await p.state("files")       // the same for the project's files
-  await p.request(names)       // asks for what is still "prompt" (dictation, files, then the MCP servers in one dialog); never rejects
+  await p.request(names)       // asks for what is still "prompt" (dictation, paste, device permissions, files, comments, MCP servers); never rejects
   await p.manage()             // opens the Permissions panel and resolves when it closes; on a button, never on load
-Everything but dictation, MCP servers and files is set when the page is published. "prompt" means go ahead: the first call asks. A "denied" is final: branch on it, never ask again.`},
+Declaring camera, microphone, geolocation, midi, motion, screenshare or speech gates the browser API through viewer consent and delegates iframe permissions upon grant. "prompt" means go ahead: the first call asks. A "denied" is final: branch on it, never ask again.`},
 }
 
 // GuideNames are the capabilities the guide covers, in its order.
@@ -202,11 +277,22 @@ func GuideNames() []string {
 // Guide is the guide for names, every capability when there are none;
 // "self" is artifact's. An error names one it doesn't know.
 func Guide(names []string) (string, error) {
+	return GuideWithType(names, "")
+}
+
+// GuideWithType returns the capability guide and, when typeID is non-empty
+// (or "types" is requested), appends the Artifact Types Ecosystem reference.
+func GuideWithType(names []string, typeID string) (string, error) {
+	wantTypes := strings.TrimSpace(typeID) != ""
 	var want []string
 	for _, n := range names {
 		n = strings.ToLower(strings.TrimSpace(n))
 		if n == "self" {
 			n = "artifact"
+		}
+		if n == "types" {
+			wantTypes = true
+			continue
 		}
 		if n == "" || slices.Contains(want, n) {
 			continue
@@ -217,13 +303,25 @@ func Guide(names []string) (string, error) {
 		want = append(want, n)
 	}
 	var b strings.Builder
-	b.WriteString(guideIntro)
-	for _, c := range guideCaps {
-		if len(want) == 0 || slices.Contains(want, c.name) {
-			b.WriteString("\n")
-			b.WriteString(c.text)
+	if len(want) > 0 || !wantTypes {
+		b.WriteString(guideIntro)
+		for _, c := range guideCaps {
+			if len(want) == 0 || slices.Contains(want, c.name) {
+				b.WriteString("\n")
+				b.WriteString(c.text)
+				b.WriteString("\n")
+			}
+		}
+	}
+	if wantTypes {
+		tg, err := FormatTypesGuide(typeID)
+		if err != nil {
+			return "", err
+		}
+		if b.Len() > 0 {
 			b.WriteString("\n")
 		}
+		b.WriteString(tg)
 	}
 	return b.String(), nil
 }

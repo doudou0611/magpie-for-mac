@@ -140,11 +140,11 @@ func TestArtifactCheckMCPToolVerifyAndCDPPreview(t *testing.T) {
 	badHTML := `<html><head><script type="application/json">{bad json <tag>}</script></head><body>
 		<img src="/_blob/` + strings.Repeat("a", 32) + `">
 		<script src="missing.js"></script>
-		<script>claude.use("sample"); claude.use("network");</script>
+		<script>claude.use("sample"); claude.use("notifications");</script>
 	</body></html>`
 	said, isErr := artifactsCall(t, h, artifactPublishTool, map[string]any{
 		"html":         badHTML,
-		"capabilities": map[string]any{"network": map[string]any{}},
+		"capabilities": map[string]any{"notifications": map[string]any{}},
 	})
 	if isErr {
 		t.Fatal(said)
@@ -221,8 +221,8 @@ func TestArtifactCheckMCPToolVerifyAndCDPPreview(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(cdpSrv.URL, "http")
 	origCDP := artifactCheckCDP
-	artifactCheckCDP = func(ctx context.Context, pageURL string, widths []int, theme string, waitMs int, outDir string) ([]previewViewportResult, error) {
-		return runCDPSession(ctx, wsURL, pageURL, widths, theme, 50, outDir)
+	artifactCheckCDP = func(ctx context.Context, pageURL string, widths []int, theme string, waitMs int, out *artifactOut) ([]previewViewportResult, error) {
+		return runCDPSession(ctx, wsURL, pageURL, widths, theme, 50, out)
 	}
 	t.Cleanup(func() { artifactCheckCDP = origCDP })
 
