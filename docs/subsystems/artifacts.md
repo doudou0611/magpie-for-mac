@@ -127,14 +127,17 @@ An agent on this computer is told no base and answered as before.
 
 | Tool | Does |
 | --- | --- |
-| `publish_artifact` | Publishes a page from `file_path` (read on magpie's computer, relative to the agent's folder, `~` and `file://` read) or `html`, with `files` (a local path, `{text}`, `{base64}`, or null to remove one), `title`, `description`, `label` and `capabilities` ([Page runtime](#page-runtime)). With `id` it adds a version; with `version` it refuses a publish over a newer one. Answers the page's address. |
+| `publish_artifact` | Publishes a page from `file_path` (read on magpie's computer, relative to `root` or the agent's folder, `~` and `file://` read) or `html`, with `files` (a local path, `{text}`, `{base64}`, cross-artifact `{artifact, path, version?}`, or null to remove one), `edits` (targeted search-and-replace patches against an existing version), `title`, `description`, `label`, `icon`, `session_context`, `pin`, `contract` and `capabilities` ([Page runtime](#page-runtime)). With `id` and only metadata/pin fields, updates metadata in place without creating a new version. With `asset: true`, uploads `file_path`/`file_paths` (up to 32 files) to `/_blob/` or copies `asset_ids` from `from_id`. With `version` refuses a publish over a newer one. Answers the page's address. |
 | `artifact_guide` | How a page calls each capability (`db`, `user`, `artifact`, `assets`, `sample`, `comments`, `downloads`, `tts`, `dictation`, `mcp`, `files`, `room`, `permissions`): the calls' shapes, answers and error codes as the page runtime serves them, and what differs from claude.ai, for the ones `capabilities` names (a list or a declaration) or all of them ([guide.go](../../internal/artifact/guide.go), `Guide`). Publish's `capabilities` names each capability in a few words and points to it for the calls and declarations, and a db rule that doesn't read names the levels. Unlike publish it is not marked always loaded: an agent's tool search finds it when a page uses a capability (czr on Discord: both marked, the two cost ~2.4K tokens every turn of sessions that never made a page). `TestArtifactsAlwaysLoadedStaySmall` fails when another artifacts tool is marked or publish's `tools/list` entry passes 4000 bytes (6458 before the page calls moved here, 3836 after). `TestGuideNamesWhatRuntimeServes` fails when `runtime.js` serves a namespace (its `impls`) or a `user` call the guide lacks. The guide's opening says what a shared link serves its visitors (db, user and room, [Live sharing](#live-sharing)). |
-| `read_artifact` | What it is, its versions and files, its capabilities and how many documents its data holds, and the page as published, or one file with `path`, of the newest or a given version. |
-| `artifact_data` | The page's data, as its owner: `get`, `list`, `query`, `set`, `update`, `str_replace`, `delete`, `batch`, with the same paths, limits and errors as the page. A write is told to every open view of the page. |
-| `list_artifacts` | Newest first, with `query` over title and description and a `limit`. |
+| `read_artifact` | What it is (including `pinned`, `icon`, `session_context`, `contract`, assets and open comment count), its versions and files, its capabilities and how many documents its data holds, and the page as published, one file with `path`, up to 256 files with `paths`, or an uploaded asset with `asset_id`. Supports `out_dir` to write read files or assets to disk. |
+| `artifact_data` | The page's data, as its owner (or simulated at `as_level` `view`/`interact`/`admin`/`owner` with optional `as_user`): `get`, `list`, `query` (with `cursor` pagination), `set`, `update` (supports `{"__delete__": true}` at any object depth; rejected in `set` and arrays), `str_replace`, `delete`, `batch`, and `profiles` (`user_ids`). Supports `if_version` optimistic concurrency, `file_path` bulk import, and `out_dir` JSON export. A write is told to every open view of the page. |
+| `artifact_comments` | Reads, replies to, resolves, reopens, deletes, checks `status`, or long-poll `watch`es viewer comment threads on an artifact ([artifacts_comments_mcp.go](../../internal/gateway/artifacts_comments_mcp.go)). Single-thread reads include local file paths for comment image attachments. |
+| `artifact_check` | Verifies an artifact: `verify` runs static checks (doctype, title, script tag balance, JSON script blocks, broken relative/asset refs, undeclared `claude.use()` calls); `preview` also renders the page in a headless Chromium/Chrome browser over loopback CDP across `widths` and `theme` (`light`/`dark`), capturing console/page/network errors, broken images, horizontal overflow, and optional PNG screenshots in `out_dir` ([artifacts_check_mcp.go](../../internal/gateway/artifacts_check_mcp.go)). |
+| `artifact_room` | Broadcasts a live event (`send`, `topic` + optional `data` + optional `room`) to all open views of an artifact declaring `room`, or lists live connected `peers` and their presence. |
+| `list_artifacts` | Newest first, with `scope` (`all`, `mine`, `shared`, `pinned`, `files`, `assets`), `query` over title/description/icon, `limit`, and `cursor` pagination. |
 | `open_artifact` | Opens it in the user's browser (`proc.OpenBrowser`). |
 | `share_artifact` | Shares its newest version on usemagpie.ai, as Work › Artifacts' Share… does (`ShareLatest`), or with `stop` takes the link down (`Unshare`), only when the user asks; it answers the link. Shared already, it brings the link up to the newest version. It refuses an `@<n>`, and a link taken down on the site says so and isn't shared again by the same call ([Sharing](#sharing)). |
-| `delete_artifact` | Deletes it with every version, for good. |
+| `delete_artifact` | Deletes an artifact with every version for good, or with `asset_id`/`asset_ids` deletes only those uploaded `/_blob/` assets. |
 
 The server's `instructions` and the publish tool's description tell the
 agent when to make one: whenever a page would be clearer than text, or the
@@ -262,10 +265,16 @@ gateway, so an installed app works where magpie runs.
 
 ## Page runtime
 
-A page written for claude.ai's artifact runtime (contract 0.2.99) runs
-here as written: `window.claude.use(name)` is there before the page's own
-scripts, and resolves `db`, `user`, `artifact` (and `self`, its former
-name), `assets`, `sample`, `comments` ([Comments](#comments)), `downloads`, `tts` ([Reading
+A page written for claude.ai's artifact runtime (contract `0.2.110`,
+`RuntimeContract`) runs here as written: `window.claude.use(name)` is there
+before the page's own scripts, alongside non-enumerable `window.claude.hot`
+(`snapshot`, `ready`, `accept`, `restart`, `data`, `from`, `gen`, `signal`)
+for in-memory hot-reload state and scroll/focus preservation across version
+updates (skipping password/hidden/file/autofill inputs). The shell mirrors
+magpie's theme setting (`light` / `dark` / `system`) onto
+`document.documentElement.dataset.theme` (`data-theme`). `use()` resolves
+`db`, `user`, `artifact` (and `self`, its former name), `assets`, `sample`,
+`comments` ([Comments](#comments)), `downloads`, `tts` ([Reading
 aloud](#reading-aloud)), `dictation` ([Dictation](#dictation)), `mcp`
 ([MCP](#mcp)), `files` ([Files](#files)), `room` ([Room](#room)) and the
 built-in `permissions`
@@ -285,14 +294,17 @@ Declaring:
 - `publish_artifact` takes `capabilities` as Claude's Artifact tool does
   (`ParseCapabilities`): left out, the version before's are carried
   forward; `{}` clears them; any other object is the whole set. A version
-  keeps the declaration it was published with (`Version.Capabilities`).
-- Every name in the contract is accepted and kept; only `ServedCaps` (`db`,
-  `user`, `artifact`, `self`, `assets`, `sample`, `comments`, `downloads`,
-  `tts`, `dictation`, `mcp`, `files`, `room`) are served, and the rest resolve null on the
-  page, as an unserved capability does on claude.ai. Declaring
-  `permissions` is refused: it is built in. `db`'s `rules`, `user`'s
-  `scopes`, `artifact`'s `{"publish": false}` and `assets`' `upload`
-  (`"interact"` or `"admin"`) and `sample`'s `images` are checked at
+  keeps the declaration it was published with (`Version.Capabilities`) and
+  optional `Version.Contract`.
+- All 32 capability names in contract `0.2.110` are accepted and kept; only
+  `ServedCaps` (`db`, `user`, `artifact`, `self`, `assets`, `sample`,
+  `comments`, `downloads`, `tts`, `dictation`, `mcp`, `files`, `room`) are
+  served yet, and the rest resolve null on the page, as an unserved
+  capability does on claude.ai. Declaring `permissions` is refused: it is
+  built in. `db`'s `rules`, `user`'s `scopes`, `artifact`'s `publish` /
+  `search` / `kind`, `assets`' `upload` (`"interact"` or `"admin"`),
+  `sample`'s `images` / `webSearch`, `comments`' `composer_only` /
+  `customAnchors`, and `room`'s `topics` / `followView` are checked at
   publish.
 
 On the page:
@@ -316,7 +328,10 @@ On the page:
   at a loopback Host, the artifact's own token, and a version declaring
   `db` (`artifactAPIOpen`), else `not_granted` or `revoked`.
 - `user.id()` is one id for the person at this computer (`viewerID`),
-  owner of every artifact here: `isOwner()` and `canEdit()` are true.
+  owner of every artifact here: `isOwner()`, `canEdit()` and
+  `can("data.write" | "files.write" | "assets.write" | "people.add")` are
+  true; `profiles(ids, {roles?})` accepts a single id or array and returns
+  frozen profile objects.
 
 The page publishing itself (`artifact`):
 
@@ -357,6 +372,10 @@ The page publishing itself (`artifact`):
   artifact here a ref names, by id, `/a/<id>` or a claude.ai
   `/artifact/<title>-<id>` link (host ignored), up to 200; it never
   rejects, and a ref naming nothing gets empty strings.
+- `search(query, {type?, cursor?})` (`POST /a/<ref>/_api/search`, exposed
+  when `{"artifact": {"search": true}}` is declared) searches artifacts on
+  this computer by title, description or id, paginated 20 per page, and
+  never rejects.
 
 Assets (`assets`), the files a page keeps for the people using it:
 
@@ -402,11 +421,15 @@ Assets (`assets`), the files a page keeps for the people using it:
 
 Sample (`sample`), the page asking a model:
 
-- `sample(input, opts)` resolves `{text, truncated, modelTierApplied,
-  modelApplied?}`, `sample.json` the value the answer holds, and
-  `limits()` what a call may carry. The input is a string or turns that
-  start and end on a user turn; turns of one role in a row are read as
-  one. A call is at most 256 KiB of text.
+- `sample(input, opts)` (aliased as `sample.sample`) resolves `{text,
+  truncated, modelTierApplied, modelApplied?}`, `sample.json` the value the
+  answer holds, and `limits()` what a call may carry (`images`,
+  `webSearch`, `tools`, `modelTiers`, `maxPromptBytes`). Declaring
+  `{"sample": {"webSearch": true}}` (or `{"maxSearches": 1..20}`) allows
+  `{webSearch: true}` on calls, attaching Anthropic's `web_search_20250305`
+  server tool; `{fast: "auto" | false}` is accepted too. The input is a
+  string or turns that start and end on a user turn; turns of one role in a
+  row are read as one. A call is at most 256 KiB of text.
 - Each round is `POST /a/<ref>/_api/sample` and goes into the gateway's
   own Messages handler (`sampleInner`) under the agent `artifacts`'s
   token, so it is routed, failed over, masked and counted in Usage as an
@@ -544,8 +567,17 @@ The store and API:
   (`CheckCommentText`). A thread opens again when a person writes in it,
   not when the agent answers; it goes with its last comment.
 - `POST <page>/_api/comments`, JSON as `text/plain` with `t` the token
-  and `op`: list, create, reply, resolve, delete (a thread, or one
-  comment), send, stop and can. Local callers at a loopback Host only.
+  and `op`: list, create, reply, edit (shell-only, editing the viewer's own
+  comment), resolve, delete (a thread, or one comment), send, stop and can.
+  Image attachments (up to 4 per comment, JPEG/PNG/WebP/GIF, 5 MiB max)
+  upload via `POST <page>/_api/comment-image` and serve via
+  `GET <page>/_api/comment-image/{img}?t=<shell token>`. Local callers at a
+  loopback Host only.
+- Declaring `{"comments": {"customAnchors": true}}` mounts
+  `comments.customAnchors(handlers)` (`compose`, `open`, `placed`,
+  `domAnchor`, `enterMode`, `exitMode`, `openClaude`, `stopClaude`,
+  `release`, `areas`) and `comments.ui({change, move?})` (`set`, `focus`,
+  `domAnchor`, `release`), bridged to the viewer shell.
 - A page's own token, from a version declaring `comments` in full, may
   ask `can` only; a write with it is `consent_required`. The page's
   create, reply, resolve and delete go to the shell (`comment`), which
@@ -637,13 +669,13 @@ Sending to the agent:
 
 `downloads.save({filename, data})` hands the viewer a file through the
 shell, so it is served only where comments are: a page in its shell.
-- The runtime checks the call as contract 0.2.99 has it: the name (a
+- The runtime checks the call as contract `0.2.110` has it: the name (a
   string of at most 512 characters, cleaned of path, invisible
   characters and runs of space, cut to 240 bytes), the extension's
-  allowlist (`mov` is `not_signed`: a page's file has no content
-  credentials), data as a string, Blob, ArrayBuffer or view, at most
-  64 MiB, and no `request` (`request_unknown`). The extension gives the
-  type.
+  allowlist (including `.ics`; `mov` is `not_signed`: a page's file has no
+  content credentials), data as a string, Blob, ArrayBuffer or view, at
+  most 64 MiB, and `request` matched against active shell export requests
+  (`request_unknown` otherwise). The extension gives the type.
 - The shell checks the name and size again, since a page can post to it
   without the runtime, and asks the viewer: "Save “name”?" with its size,
   Cancel and Save. One file at a time (a second is `rate_limited`); Save
@@ -682,10 +714,13 @@ Like downloads it is served only in the shell.
   claimed ends it as `viewer_stopped`, and for 6 seconds after a new
   speak is `no_gesture` with `retryAfterMs`, a click or not. A page left
   hidden ends it (`hidden`), and one paused for 5 minutes (`time_limit`).
-- `language` is checked and kept, not sent: OpenAI's speech models tell
-  the language from the text. While the viewer dictates, `speak` and
-  `add` reject `busy`, and a dictation that starts ends the reading
-  (`interrupted`).
+- `active()` is synchronous boolean (`tstate !== "idle"`), `languages()`
+  returns supported BCP-47 tags, `soundButton(el, {tone?})` mounts or
+  removes a shell mute toggle over `el`, `mute()` stops playback and mutes,
+  and `onSound(fn)` reports `{drawn, on}`. `language` is validated (BCP-47)
+  and forwarded to `/_api/tts` (passed as `instructions` on `4o` speech
+  models). While the viewer dictates, `speak` and `add` reject `busy`, and
+  a dictation that starts ends the reading (`interrupted`).
 
 ### Dictation
 
@@ -715,8 +750,8 @@ served only in the shell, in a browser with `MediaRecorder`.
   phrase records while one is sent, so nothing said is lost.
 - The route takes the shell's token alone, for a version that declares
   `dictation`, a recording of 1 byte to 8 MiB in a browser's format
-  (webm, ogg, mp4, wav), and a language of two letters with an optional
-  region. It asks Settings › Models › Speech's
+  (webm, ogg, mp4, wav), and a BCP-47 language tag
+  (`^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,4}$`). It asks Settings › Models › Speech's
   speech-to-text model (`AudioModel(catalog.ServesTranscription)`,
   Automatic the first one a provider serves) through `transcribe` as
   the `artifacts` agent, so masking, routing and Usage are the
@@ -772,8 +807,14 @@ served only in the shell.
   (`cache: {storedAt, revalidating}`), refetches when stale, polls at
   `refetchInterval` (30s at least, paused while the page is hidden, with
   a catch-up when it shows again), and holds at most 64 watches.
-- Not served: Claude's own servers for an artifact (`kind: "artifact"`)
-  and file arguments (`$file` rejects `capability_disabled`).
+- File arguments (`$file`) are served when the artifact version also
+  declares `assets` or `files` (`listTools()` includes `fileArgs: true`,
+  and `artifacts_pagemcp.go` resolves `{$file: assetId | {asset} | {path}}`
+  with optional `encoding: "utf8" | "base64" | "dataUrl"`, enforcing
+  `files` viewer consent when referencing project paths); otherwise `$file`
+  rejects `capability_disabled`. The MCP approval dialog also offers
+  "Allow once" alongside "Allow" and "Don't allow". Claude's own
+  artifact-scoped servers (`kind: "artifact"`) are not served yet.
 
 ### Files
 
@@ -845,6 +886,13 @@ sharing](#live-sharing)), on the same wire.
 - The socket is dialled again with a backoff (1s to 30s) and every room
   joined again; `onConnection` says when it drops. The artifact deleted
   closes it with 4001, which ends the room for good (`revoked`).
+- Follow & session bridge: `onFollow(fn, onError)`, `followControls()`
+  (resolving `"none"`), and (when `{"room": {"followView": true}}` is
+  declared) `follow(fn?)` track a peer's presence/viewport and exit on
+  trusted user input. In the local viewer shell, `canSendToClaudeSession()`
+  reports `"available"` or `"no_session"` and `sendToClaudeSession(data,
+  {deliver, attachPresence, onStatus})` stages or (after viewer
+  confirmation) sends structured JSON to the artifact's agent session.
 - Nothing is kept: a page that needs state for a late joiner keeps it
   in `db`.
 
