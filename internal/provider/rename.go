@@ -167,7 +167,7 @@ func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 		for k, m := range g.Off {
 			g.Off[k] = to(m)
 		}
-		g.Weights = renamedWeights(g.Weights, to)
+		g.renameWeights(to)
 		g.Caps = renamedWeights(g.Caps, to)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, to)
 		g.GroupEfforts = renamedGroupEfforts(g.GroupEfforts, to)
@@ -366,6 +366,22 @@ func (r Renames) Own(id string, at time.Time) string {
 		return to
 	}
 	return id
+}
+
+// Owners are the providers Own may say a call of id is of, whenever the
+// call was.
+func (r Renames) Owners(id string) []string {
+	to, ok := r.now[id]
+	if !ok {
+		to = id
+	}
+	ids := []string{to}
+	for _, g := range r.gave[id] {
+		if !slices.Contains(ids, g.To) {
+			ids = append(ids, g.To)
+		}
+	}
+	return ids
 }
 
 // ProbeOf is Of for one of magpie's own requests (probelog): one sent

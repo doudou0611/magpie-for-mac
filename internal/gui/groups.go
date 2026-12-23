@@ -86,7 +86,8 @@ type groupsJSON struct {
 	// none
 	GatewayKeys []groupKeyJSON `json:"gatewayKeys"`
 	// Defaults: what every group follows when it sets no value of its own
-	// (settings.GroupSink, GroupFirstToken, GroupPatience)
+	// (settings.GroupSink, GroupFirstToken, GroupPatience), and how a new
+	// one starts masked (RedactNewGroups)
 	Defaults groupDefaultsJSON `json:"defaults"`
 	// JSRoutings: the routings JS gateway plugins serve now, as in the
 	// state, read again each time the page is shown: one installed since
@@ -126,6 +127,7 @@ type groupDefaultsJSON struct {
 	Sink       bool `json:"sink"`
 	FirstToken int  `json:"firstToken"`
 	Patience   int  `json:"patience"`
+	Redact     bool `json:"redact"`
 }
 
 type skippableJSON struct {
@@ -408,6 +410,19 @@ type poolJSON struct {
 // says so, and nothing said otherwise (provider.Entry).
 func seesImages(e provider.Entry) bool { return e.Images && (e.ImageInput == nil || *e.ImageInput) }
 
+// sightRef is e as a picker of models that see lists it, false for one that
+// isn't to be offered: it takes no images, or its provider isn't set up.
+func sightRef(e provider.Entry) (modelRef, bool) {
+	if !seesImages(e) || e.Group == "" && !e.Provider.Ready() {
+		return modelRef{}, false
+	}
+	m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon}
+	if e.Group != "" {
+		m.Provider, m.PName = "", e.Group
+	}
+	return m, true
+}
+
 // imagesUnknown is whether nothing was read of the model's images either way:
 // no list said so, and what magpie reads of it doesn't say it sees. Such a
 // model counts text-only for a describer (gateway.blindTo), which is not its
@@ -506,7 +521,7 @@ func groupsState() groupsJSON {
 	out.Names = provider.NamesListed("")
 	out.Links, out.From = groupshare.Shared(), groupshare.Sources()
 	def := settings.Load()
-	out.Defaults = groupDefaultsJSON{Sink: def.GroupSink, FirstToken: def.GroupFirstToken, Patience: def.GroupPatience}
+	out.Defaults = groupDefaultsJSON{Sink: def.GroupSink, FirstToken: def.GroupFirstToken, Patience: def.GroupPatience, Redact: def.RedactNewGroups}
 	for i := range out.Templates {
 		if out.Templates[i].Group.Members == nil {
 			out.Templates[i].Group.Members = []string{} // one that can't be made has none

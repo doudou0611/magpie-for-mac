@@ -17,7 +17,8 @@ import (
 //   - "default": safe out-of-the-box window/os/screen/notification/menu/tray/install
 //                and fs sandboxed strictly inside ~/.magpie/artifacts/<id>/appdata/
 //   - "app":     adds project folder fs access (FilesDir), shell file reveal/open/trash
-//                inside allowed directories, and globalShortcut registration
+//                inside allowed directories, file dialogs, and
+//                globalShortcut registration
 //   - "full":    Full Computer Access — unrestricted fs, shell, childProcess, and pty
 
 type DesktopTier string
@@ -74,8 +75,23 @@ func RequiredDesktopTier(module, method string) DesktopTier {
 	switch module {
 	case "childProcess", "pty":
 		return DesktopTierFull
-	case "shell", "globalShortcut":
+	case "shell", "globalShortcut", "dialog":
 		return DesktopTierApp
+	case "clipboard":
+		// the shell adds what a tier doesn't say (desktopClipboard in
+		// shell.js): below Full a click, and for reading paste's own grant
+		if method == "writeText" {
+			return DesktopTierDefault
+		}
+		return DesktopTierApp
+	case "window":
+		// a window the clicks go through, or one on every desktop, lies over
+		// other apps
+		switch method {
+		case "setIgnoreMouseEvents", "setVisibleOnAllWorkspaces":
+			return DesktopTierApp
+		}
+		return DesktopTierDefault
 	case "fs":
 		// Path check further gates default (appdata only) vs app (appdata + filesDir) vs full (anywhere).
 		return DesktopTierDefault
@@ -175,6 +191,34 @@ func withinDir(root, target string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// RelInDir is path's place in the folder dir, both absolute, as an os.Root
+// of dir opens it: links on the way to dir may be followed in one and not in
+// the other (macOS's /var is /private/var), and path's own last part never
+// is. False for a path outside dir, or a name the system reads another way
+// (Windows' "a:b" and "NUL").
+func RelInDir(dir, path string) (string, bool) {
+	if dir == "" || !filepath.IsAbs(dir) || !filepath.IsAbs(path) {
+		return "", false
+	}
+	if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
+		return rel, true
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false
+	}
+	path = filepath.Clean(path)
+	if at, err := filepath.EvalSymlinks(path); err == nil && at == real {
+		return ".", true
+	}
+	at := filepath.Join(resolveDeepestSymlink(filepath.Dir(path)), filepath.Base(path))
+	rel, err := filepath.Rel(real, at)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return rel, true
 }
 
 // ResolveDesktopPath enforces the 3-tier filesystem boundary for a desktop RPC.

@@ -1964,6 +1964,44 @@ func writeCache(c *save) {
 	writeCodexWindows(c.Files)
 }
 
+// unread reports whether f is to be parsed: s, the parse kept of it, is nil
+// or was read before f last changed.
+func unread(f *file, s *state) bool {
+	if s == nil || s.Size != f.size || s.Mod != f.mod.UnixNano() || ccStale(*f, s) {
+		return true
+	}
+	switch f.agent {
+	case "hermes":
+		return f.m().hermes == nil || f.m().rev == "" || s.more().DBRevision != f.m().rev
+	case "kirocrew", "alma", "openmausbot", "catpaw", "dim", "cursor", "agy", "antigravity":
+		return s.more().DBRevision != f.m().rev
+	}
+	return false
+}
+
+// unnamed reports whether s, a parse of f that stands, is to be marked with
+// f's agent, or as one whose folder was read (refresh).
+func unnamed(f *file, s *state) bool {
+	return s.Agent != f.agent || f.agent == "claude" && !s.CdRead
+}
+
+// holdsCache reports whether every parse kept is of a file of all, whose
+// paths are each there once (distinctPaths): then as many of them have a
+// parse as there are parses. Nearly every refresh finds it so, and the set
+// of every path it makes otherwise is one of ~25k.
+func holdsCache(all []file) bool {
+	if len(all) < len(cache) {
+		return false
+	}
+	n := 0
+	for i := range all {
+		if _, ok := cache[all[i].path]; ok {
+			n++
+		}
+	}
+	return n == len(cache)
+}
+
 // refresh parses those of want that changed since their parse was kept, a
 // few files at a time, and keeps the parses of every file still on disk
 // (all of them), read by List or by Stats. With no all-set it leaves other
@@ -1976,7 +2014,7 @@ func refresh(want, all []file) {
 		if f.cold {
 			continue // in a stopped WSL distro: what was read of it stands
 		}
-		if s := parsed(f.path); s == nil || s.Size != f.size || s.Mod != f.mod.UnixNano() || ccStale(f, s) || (f.agent == "hermes" && (f.m().hermes == nil || f.m().rev == "" || s.more().DBRevision != f.m().rev)) || ((f.agent == "kirocrew" || f.agent == "alma" || f.agent == "openmausbot" || f.agent == "catpaw" || f.agent == "dim" || f.agent == "cursor" || f.agent == "agy" || f.agent == "antigravity") && s.more().DBRevision != f.m().rev) {
+		if s := parsed(f.path); unread(&f, s) {
 			if parsing[f.path] != nil {
 				// a refresh is reading it, another or this one (a path
 				// listed twice): its last parse stands until that one is
@@ -1991,7 +2029,7 @@ func refresh(want, all []file) {
 			// publish closed a nil channel (#2932)
 			parsing[f.path] = make(chan struct{})
 			todo = append(todo, f)
-		} else if (s.Agent != f.agent || f.agent == "claude" && !s.CdRead) && parsing[f.path] == nil {
+		} else if unnamed(&f, s) && parsing[f.path] == nil {
 			// kept by a magpie that didn't name the agent: named now, so
 			// a raise of another agent's parseVersions keeps it. A Claude
 			// Code parse whose folder is the file's (not ccStale) is as a
@@ -2008,7 +2046,7 @@ func refresh(want, all []file) {
 		defer waitParsing(waits)
 	}
 	gone := false
-	if len(cache) > 0 && all != nil {
+	if len(cache) > 0 && all != nil && !holdsCache(all) {
 		on := pathSet()
 		defer putPathSet(on)
 		for _, f := range all {
@@ -2378,54 +2416,43 @@ func listing(limit, made int) ([]Session, int, bool) {
 	orca := orcaTitleOf()
 	files = antigravityUsage(files)
 	groups := byKey(files, nil)
-	latest := make(map[string]time.Time, len(groups))
-	for _, f := range files {
-		t := f.changedTime()
-		if st := cache[f.path]; st != nil && st.Last.After(t) {
-			t = st.Last
-		}
-		if t.After(latest[f.key]) {
-			latest[f.key] = t
-		}
+	places := make([]listPlace, 0, len(groups))
+	for key, fs := range groups {
+		places = append(places, placeOf(key, fs))
 	}
-	keys := make([]string, 0, len(groups))
-	for k := range groups {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if !latest[keys[i]].Equal(latest[keys[j]]) {
-			return latest[keys[i]].After(latest[keys[j]])
-		}
-		return keys[i] < keys[j]
-	})
-	// the keys are not truncated yet: assemble below drops an empty
-	// session, and a nonempty one must take its place rather than the
-	// page going short - an empty file is not a session (#1320)
-	identities := codexIdentitySnapshot(files)
-	taskTitles := codexSubagentTaskTitles(files)
-
-	copies, branches := ccFamily(files)
-	copyIDs := copiesByKeeper(copies, groups)
+	slices.SortFunc(places, listPlace.compare)
+	// the keys are not truncated yet: row below drops an empty session, and
+	// a nonempty one must take its place rather than the page going short -
+	// an empty file is not a session (#1320)
+	from := listFromOf(files)
+	copyIDs := copiesByKeeper(from.copies, groups)
 
 	// made for the page at once, not grown an append at a time (#2278)
-	out := make([]Session, 0, min(limit, len(keys)))
-	for _, k := range keys {
-		if copies[k] != "" {
-			continue
-		}
-		if s, ok := assemble(groups[k], price, titles, orca); ok {
-			s.Copies = copyIDs[k]
-			setBranch(&s, branches[k], groups)
-			setSessionCodexIdentity(&s, identities)
-			setSessionCodexTaskTitle(&s, taskTitles)
-			out = append(out, s)
+	out := make([]Session, 0, min(limit, len(places)))
+	listed := places[:0]
+	for _, p := range places {
+		if s, ok := from.row(p.key, groups, copyIDs, price, titles, orca); ok {
+			out, listed = append(out, s), append(listed, p)
 			if len(out) == limit {
 				break
 			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Last.After(out[j].Last) })
-	keepList(out)
+	var last listPlace
+	if len(listed) > 0 {
+		last = listed[len(listed)-1]
+	}
+	order := make([]int, len(out))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return out[j].Last.Compare(out[i].Last) })
+	kept, places := make([]Session, len(out)), make([]listPlace, len(out))
+	for i, j := range order {
+		kept[i], places[i] = out[j], listed[j]
+	}
+	copy(out, kept)
+	keepList(kept, places, last, from)
 	return out, keptList.made, false
 }
 
@@ -3332,6 +3359,11 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 			catalog.OneHourFor(bare, &pr)
 			return pr, true
 		}
+	}
+	// the model the user said it is priced like goes before a price only its
+	// name without a snapshot's date has, as in the ledger
+	if pr, ok := provider.SaidBeforeDated(s, "", bare); ok {
+		return pr, true
 	}
 	// a Grok id at an effort (grok-4.7-high) at its model's price, and a
 	// version spelled with a dot (Copilot's claude-opus-4.6) at its maker's
