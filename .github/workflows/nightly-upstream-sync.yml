@@ -24,7 +24,10 @@ jobs:
       - name: Sync fork with GitHub's merge-upstream API
         id: sync
         env:
-          GH_TOKEN: ${{ github.token }}
+          # merge-upstream writes upstream's workflow files, which the job's
+          # GITHUB_TOKEN can never be allowed to touch; a PAT with repo +
+          # workflow scopes can.
+          GH_TOKEN: ${{ secrets.NIGHTLY_SYNC_TOKEN }}
         run: |
           set -euo pipefail
           before=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
@@ -38,7 +41,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             cat "$RUNNER_TEMP/merge-upstream.err" >&2
             {
-              echo '## GitHub merge-upstream failed (merge conflict)'
+              echo '## GitHub merge-upstream failed'
               echo ''
               echo 'The fork could not be synced automatically; resolve the conflict manually and push main.'
               echo '```'
