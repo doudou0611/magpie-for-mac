@@ -580,9 +580,10 @@ func kindModel(p provider.Provider, id string) catalog.Model {
 // choice (StarBits on X): an OpenAI key lists gpt-image-2.6-sunburst with no
 // price, so cost alone left Automatic on the priced gpt-image-2. A GPT Image
 // with no price is costed as the newest priced one, as OpenAI has priced each
-// alike (gpt-image-2 to 2.6: $5 in, $30 out). One kept to some agents
-// (provider.KeptToSome) only when no other can: not every agent may draw
-// with it. "" when none can.
+// alike (gpt-image-2 to 2.6: $5 in, $30 out). One whose last day has come
+// (provider.ModelEnded) is passed over, and one kept to some agents
+// (provider.KeptToSome) is taken only when no other can: not every agent
+// may draw with it. "" when none can.
 func AutoDrawer() string {
 	// the provider the pick is held to draws while it can (heldPick,
 	// auto_picks.go): a ChatGPT account added later doesn't take it over
@@ -629,6 +630,9 @@ func autoDrawer(held string, kept bool) (string, bool) {
 				// Codex CLI draws with gpt-image-2 only; a plan may be
 				// refused the others (chatgpt.com: 403, #545)
 				continue
+			}
+			if p.ModelEnded(m.ID) {
+				continue // its vendor no longer serves it (#11242)
 			}
 			c := cand{ref: p.ID + "/" + m.ID, released: m.Released, cost: 1e9}
 			switch {
@@ -907,8 +911,10 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 		tries := []provider.Member{{Provider: p, Model: model}}
 		if isGroup {
 			var paused []provider.Paused
-			if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
-				fail(503, pausedError(d.Model, paused))
+			if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock(), amountUsed); len(ms) == 0 && len(paused) > 0 {
+				st, msg, back := pausedRefusal(d.Model, paused, withKey(r.Context()), ruleClock())
+				retryAfterOn(w, back)
+				fail(st, msg)
 				return
 			}
 			var keeps map[string]bool
@@ -1486,7 +1492,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 			s.restSuspendedSide(c, code, err.Error())
 		}
 		// another account at the same vendor meets the same moderation
-		if err == nil || ctx.Err() != nil || i+1 == len(cs) || mediaRefused(code, err) || !accountRefusedDrawing(code) && !keyLacksModel(code, err) && !arkAccountOut(c.p, code, []byte(err.Error())) {
+		if err == nil || ctx.Err() != nil || i+1 == len(cs) || mediaRefused(code, err) || !accountRefusedDrawing(code) && !keyRefused(code, []byte(err.Error())) && !keyLacksModel(code, err) && !arkAccountOut(c.p, code, []byte(err.Error())) {
 			break
 		}
 	}
@@ -1503,6 +1509,11 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 // it is back for a cap (else zero), and what the caller is told (asked is
 // the model as the caller named it).
 func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, asked string) ([]candidate, int, time.Time, string) {
+	if provider.StaysHere(r.Context(), p) {
+		// it works in a folder on this computer, and the agent asking
+		// isn't connected here (local_folder.go)
+		return nil, http.StatusForbidden, time.Time{}, provider.LocalFolderError(p, asked)
+	}
 	q := p.Alone()
 	cs := s.candidates(q, model, provider.Chat)
 	// an account whose list lacks the image model is put aside for text

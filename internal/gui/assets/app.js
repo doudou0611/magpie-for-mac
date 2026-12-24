@@ -46,6 +46,10 @@ addEventListener("click", function wordsDragged(e) {
   const s = getSelection(), at = e.target;
   if (("" + s).trim() && at.contains?.(s.focusNode) && !at.closest("button, a[href], input, textarea, label, summary, [role=switch], [role=tab], [role=menuitem], [role=option], [contenteditable]")) e.stopPropagation();
 }, true);
+// A row that folds at a click takes a quick second one as the click that
+// folds it back, not as a word picked out (chen on Discord, Routing's
+// providers); a drag across its words still selects them.
+addEventListener("mousedown", (e) => { if (e.detail > 1 && e.target.closest?.("[role=button][aria-expanded]") && !e.target.closest("input, textarea, [contenteditable]")) e.preventDefault(); });
 // `magpie web`: the page in a browser tab, with no window of the app's
 // around it — it opens links itself, and what is the desktop's is left out
 const web = !!window.bootPrefs?.web;
@@ -71,11 +75,10 @@ const gatewayHides = (v) => gatewayMode && gatewayWhy !== "no-agents" && GATEWAY
 // there only while off: where a page says what went (bigbenniu).
 let featuresOff = new Set(window.bootPrefs?.featuresOff || []);
 // What the user does with magpie (usefor.go): the pages their picks leave
-// out of the sidebar and the panel's tabs, by the server's word (boot.js,
+// out of the window and the panel's tabs, by the server's word (boot.js,
 // then /api/settings); usefor.js redraws on a change, and draws the rest
 let useForOff = new Set(window.bootPrefs?.useForHidden || []);
 const USEFOR_TABS = { art: "artifacts", stats: "usage", routing: "routing" };
-const useForApply = (s) => import("./usefor.js").then(() => self.useForSet(s), () => {});
 const featureSel = () => [...featuresOff].map((id) => `[data-feature~="${id}"]`).join(",");
 const featureHides = (n) => { const sel = featureSel(); return !!sel && !!n?.closest(sel); };
 function featureStyle() {
@@ -155,7 +158,17 @@ const readsSame = (path) => /^sessions(\?|$)|^sessions\/stats\?/.test(path);
 // are one object, so the Sessions tab needn't compare ~8 MB to know
 const readTags = new WeakMap();
 
-// heads, when given, is shown the answer's headers (loadQuotas' X-Magpie-Reading);
+// reasonWords is why the malware advisories couldn't be read, a part each
+// source (plugin.AdvisoryReason): "npm: no answer · GitHub: connection
+// refused · Proxy: http://127.0.0.1:7890", the way they were asked said
+// once when it is the same for both.
+const reasonWords = (rs) => rs.flatMap((r, i) => [
+  r.source ? t("{label}: {value}", { label: r.source, value: t(r.why) }) : t(r.why),
+  r.proxy && r.proxy !== rs[i + 1]?.proxy && (r.proxy === "direct" ? t("Through no proxy") : t("Proxy: {proxy}", { proxy: r.proxy })),
+]).filter(Boolean).join(" · ");
+
+// heads, when given, is shown the answer's headers (loadQuotas' X-Magpie-Reading),
+// and true from it has the answer in at once, not held for the loading bird;
 // signal, when given, cancels the request (a read the reader moved on from)
 async function api(path, body, heads, signal) {
   // a web link is the browser's to open; an app's import link (cindy://)
@@ -174,8 +187,7 @@ async function api(path, body, heads, signal) {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  if (body === undefined) await skelHold();
-  heads?.(res.headers);
+  if (!heads?.(res.headers) && body === undefined) await skelHold();
   if (had && res.ok && res.headers.get("X-Magpie-Same")) return had.data;
   if (res.status === 204) return null;
   // a body that isn't JSON (a proxy's or a plain http.Error) is the error
@@ -214,6 +226,7 @@ async function api(path, body, heads, signal) {
     if (data?.output) err.output = data.output, err.command = data.command; // what an agent's uninstall or update ran and printed
     if (data?.why) err.why = data.why; // a failed move's reason, said in the reader's language
     if (data?.changed) err.changed = data.changed; // an undo's parts changed since (davsync/undo-sync)
+    if (data?.reasons) data.detail = reasonWords(JSON.parse(data.reasons));
     if (data?.said) err.message = t(data.said, data); // an i18n.js key (api.go)
     // over a limit: a plugin's page is handed the code with the words (#5688)
     if (data?.code === "options_too_large" || data?.code === "too_large") err.code = data.code;
@@ -471,7 +484,7 @@ function saidOk(msg, ms, a, c, notice = state.notice) {
   status(notice ? withNotice(msg, notice) : msg, notice ? "warn" : "ok", notice ? 9000 : ms);
 }
 // statusErr: a failed call's message, as the status line's error
-function statusErr(e) { status(e.message, "err"); }
+function statusErr(e) { status(tNotice(e.message), "err"); }
 function statusTErr(e) { status(t(e.message), "err"); }
 function settingsErr(e) { statusTErr(e); renderSettings(); }
 function status(msg, kind = "", ms = kind === "err" ? 8000 : 3500, act) {
@@ -1210,11 +1223,12 @@ function driftFix(a, label = "Apply again") {
   const want = (f && optionFor(f, d.want)?.label) || d.want;
   const fix = el("button", "ag-fix");
   fix.type = "button";
-  fix.title = `${t(DRIFT_WHY[d.kind] || DRIFT_WHY.unwired, { agent: a.name, model: want })}\n${tNotice(d.detail)}`;
+  fix.title = `${driftWhy(a, d, want)}\n${tNotice(d.detail)}`;
   // "outside": something past its config (Claude Code's managed settings,
   // a provider switch) that setting it again can't change, so the pill
-  // says how to fix it instead (jimlee0824v2 on X)
-  const deaf = d.kind === "unreachable" || d.kind === "proxied" || d.kind === "outside";
+  // says how to fix it instead (jimlee0824v2 on X); so does a model the
+  // gateway no longer takes (Drift.Unserved)
+  const deaf = d.unserved || d.kind === "unreachable" || d.kind === "proxied" || d.kind === "outside";
   if (deaf && d.move) label = t("Use {url}", { url: d.move.replace(/^https?:\/\//, "") });
   else if (deaf) label = "How to fix";
   fix.setAttribute("aria-label", t(label));
@@ -1234,7 +1248,7 @@ function driftFix(a, label = "Apply again") {
 function explainDrift(a) {
   const ed = el("div", "editor");
   const head = el("div", "ehead");
-  head.append(el("b", "", t(DRIFT_WHY[a.drift.kind] || DRIFT_WHY.unreachable, { agent: a.name })));
+  head.append(el("b", "", a.drift.unserved ? a.name : driftWhy(a)));
   ed.append(head);
   ed.append(el("p", "lib-confirm drift-why", tNotice(a.drift.detail)));
   const bar = el("div", "bar");
@@ -1263,6 +1277,10 @@ const DRIFT_WHY = {
   proxied: "{agent} reaches magpie through a proxy that doesn't pass its requests on",
   outside: "{agent} is set up, but a setting outside its config takes it past magpie",
 };
+
+// driftWhy: what is off, in one line. A model magpie can't serve any more
+// is said by name, with what to do.
+const driftWhy = (a, d = a.drift, model = d.want) => d.unserved ? tNotice(d.detail) : t(DRIFT_WHY[d.kind] || DRIFT_WHY.unwired, { agent: a.name, model });
 
 // an i in a circle: the pill that explains rather than acts
 const INFO_I = "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 7.25V11M8 5v.01";
@@ -1514,7 +1532,7 @@ function staleSaid(a) {
 
 // connectLine: the dot and the words under an agent's name
 function connectLine(a, kind) {
-  const line = el("div", "ag-st"), runs = a.runs && { agents: new Intl.ListFormat(intlLang()).format(a.runs) };
+  const line = el("div", "ag-st"), runs = a.runs && { agents: listNames(a.runs) };
   const dot = el("span", "ag-dot");
   const words = el("span", "ag-st-t");
   line.append(dot, words);
@@ -1572,9 +1590,11 @@ function connectLine(a, kind) {
     return line;
   }
   if (a.drift) {
-    say(t(DRIFT_WHY[a.drift.kind] || DRIFT_WHY.unwired, { agent: a.name, model: a.drift.want }), "bad");
+    say(driftWhy(a), "bad");
     words.title = tNotice(a.drift.detail) || "";
-    line.append(driftFix(a, "Reconnect"));
+    // another model is picked right beside it: that is never cut short
+    if (a.drift.unserved) line.classList.add("why");
+    else line.append(driftFix(a, "Reconnect"));
     return line;
   }
   line.classList.add("on");
@@ -1689,19 +1709,14 @@ function expandLink(a) {
     const want = open ? null : a.id;
     const wired = !!(want && a.wired && !a.cliMissing);
     const own = wired && agentPrefsOf(a);
-    // its sheet's rows (agentcompact.js: Context window, a plugin agent's
-    // settings, Advanced) drawn with it, so it measures once
-    const compact = own && !window.agentCompactFill;
-    // and Kimi Code's Subagents line (kimisub.js) and Hermes's other
-    // profiles and side tasks (hermesrows.js) are there to measure
-    const kim = wired && subLine(a) && !window.kimiSubLine, spd = wired && speedOf(a) && !window.speedField, hrm = wired && a.fields.some(hermesBot) && !window.hermesRows;
-    const abt = !!(want && hasAgentAbout(a) && !window.agentAboutRows), msk = !!(want && a.wired && !window.agentMaskRow);
+    // every row it may hold is there to measure (agentrows.js, #6373)
+    const rows = want && !window.agentRows;
     // sheet measures once: its settings are read first (#5360, chiperman)
-    if ((own && (!prefs || compact)) || kim || spd || hrm || abt || msk) {
+    if ((own && !prefs) || rows) {
       const label = [...b.childNodes];
       b.disabled = true;
       saving(b, t("Loading…"));
-      try { await Promise.all([own && !prefs && loadSettings(), compact && import("./agentcompact.js"), kim && import("./kimisub.js"), spd && import("./agentspeed.js"), hrm && import("./hermesrows.js"), abt && import("./agentabout.js"), msk && import("./agentmask.js")]); }
+      try { await agentRowsIn(own && !prefs); }
       catch (e) { if (request === agentExpandRequest && b.isConnected) statusErr(e); return; }
       finally { b.disabled = false; doneSaving(b); b.replaceChildren(...label); }
       if (request !== agentExpandRequest || !b.isConnected || view !== "agents") return;
@@ -2416,12 +2431,9 @@ function connectPanel(a, { fields, fieldBtn }) {
       if (e) l.append(effortBtn(e, !sub.value));
       rows.push(l);
     }
-    // the model its auto mode classifier runs on; unset, Claude Code's own
-    const auto = a.fields.find((f) => f.label === AUTO_MODE && (f.options.length || f.value));
-    if (auto) rows.push(line(el("span", "ag-tier", t("Auto mode")), fieldBtn(auto, "ag-pick"), el("span", "ag-hint", t("the model that checks each action in auto mode"))));
-    // the model its advisor (/advisor) asks; unset, off
-    const adv = a.fields.find((f) => f.label === ADVISOR && (f.options.length || f.value));
-    if (adv) rows.push(line(el("span", "ag-tier", t("Advisor")), fieldBtn(adv, "ag-pick"), el("span", "ag-hint", "/advisor")));
+    // its auto mode's model and its advisor's (actioncheck.js, which
+    // Details imports before it first opens)
+    rows.push(...autoModeLines(a, line, fieldBtn));
     if (rows.length) kv(t("Tiers"), ...rows);
     const main = a.fields.find((f) => f.key === "model");
     const hasSub = main?.options.some((o) => (o.ref || "").startsWith("claude/"));
@@ -2618,7 +2630,7 @@ async function reapplyAgent(a, btn) {
     // set again, it may still not go through magpie: say why, never that
     // it does (jimlee0824v2 on X)
     const left = state.agents?.find((x) => x.id === a.id)?.drift;
-    if (left) return status(tNotice(left.detail) || t(DRIFT_WHY[left.kind] || DRIFT_WHY.unwired, { agent: a.name, model: left.want }), "err");
+    if (left) return status(tNotice(left.detail) || driftWhy(a, left), "err");
     const msg = t("{agent} goes through magpie again", { agent: a.name });
     saidOk(msg, undefined, a);
   } catch (e) {
@@ -2663,7 +2675,7 @@ function cliTag(a) {
     return box;
   }
   const c = cliInfo[a.id];
-  if (!c?.version && !c?.app && !c?.inDesktop) return box;
+  if (!c?.version && !c?.app && !c?.inDesktop && !c?.ompOld) return box;
   if (c.version) {
     // beside its desktop app's version, the CLI's says it is the CLI's
     const v = el("span", "ag-ver", c.app ? t("CLI {v}", { v: c.version }) : c.version);
@@ -2697,6 +2709,13 @@ function cliTag(a) {
     b.onclick = (e) => { e.stopPropagation(); updateCLI(a, b); };
     box.append(b);
     if (cliBusy.has(a.id)) self.cliRunTag?.(a.id, b, box); // drawn again mid-run (agentcli.js)
+  }
+  // an older omp here keeps max or native compaction out (ompOldNote)
+  if (c.ompOld) {
+    const o = el("span", "ag-missing ag-ompold");
+    o.hidden = true;
+    box.append(o);
+    modDraw("ompOldNote", () => import("./agentcli.js"), () => ompOldNote(o, c));
   }
   // the desktop app (the Codex app, #1334): its version, which updates
   // itself; one connection serves the app and the CLI
@@ -4565,8 +4584,8 @@ async function load(again) {
   recoveredOnce();
   netfsOnce();
   // what the user does with magpie: picks changed in another window, the
-  // question, the sidebar's More (usefor.js)
-  if (!gatewayMode) import("./usefor.js").then(() => self.useForLoad?.(again), () => {});
+  // question, the pages left out (usefor.js)
+  if (!gatewayMode || useForOff.size) import("./usefor.js").then(() => self.useForLoad?.(again), () => {});
 }
 
 // recoveredOnce tells, once each, of a file of magpie's own a crash left
@@ -5032,6 +5051,8 @@ function openPicker(agent, field, anchor, ev, only) {
   pop.querySelector(".search").hidden = effortPicker;
   pop.querySelector(".picker-body").hidden = effortPicker;
   placePop(anchor, ...pickSize(pick));
+  // the switch that has it check in Manual mode too, where the agent has one
+  if (field.label === AUTO_MODE) modDraw("actionCheckFoot", () => import("./actioncheck.js"), () => actionCheckFoot(agent));
   if (effortPicker) {
     renderEffortPicker();
     $("#effortRange").focus();
@@ -6102,6 +6123,7 @@ function closePicker() {
   $("#pop .search").hidden = false;
   $("#pop .picker-body").hidden = false;
   $("#effortControl").hidden = true;
+  $("#pop > .check-foot")?.remove();
   pick = null;
 }
 
@@ -6502,7 +6524,7 @@ function renderProviders(quiet) {
     // so; one that only switches its agent's sign-in serves none of its
     // models (Zaneyunlive on X: "2 models", none in a group's picker)
     const models = p.keptTo ? t("only switching {agent}'s sign-in", { agent: p.keptTo }) : n ? t(n === 1 ? "{n} model" : "{n} models", { n })
-      : p.draws ? t(p.draws === 1 ? "{n} image model" : "{n} image models", { n: p.draws }) : t(p.noModels ? "usage only" : "no models exposed");
+      : p.draws ? t(p.draws === 1 ? "{n} image model" : "{n} image models", { n: p.draws }) : p.picksAway?.[0] ? awayText(p.picksAway) : t(p.noModels ? "usage only" : "no models exposed");
     // every account in use refused by its vendor: signed out, as the
     // accounts list says of each, not a green "signed in"
     const inUse = (p.account?.logins || []).filter((l) => l.on || l.active);
@@ -6587,7 +6609,7 @@ function renderProviders(quiet) {
     arrived(view);
   } else view.scrollTop = top; // first: a closing dialog folds into its row where it is
   // the list's head and the sheet's held at the top, frosted once scrolled past it (addfloat.js)
-  if (self.addToolsFloat) addToolsFloat(); else import("./addfloat.js").then(() => addToolsFloat(), () => {});
+  addFloat(() => addToolsFloat());
   // an ask open over the page (a plugin link's sheet, a sign-out) is the
   // reader's to answer: a redraw closes only what Providers drew. Every
   // ask opens in #modal, which empties once shut, so connected is open
@@ -7339,7 +7361,8 @@ function renderAdd() {
   q.oninput = () => { presetQuery = q.value; drawTiles(); };
   setupPaste(q);
   // its hint never cut off (addfloat.js wholeHint)
-  import("./addfloat.js").then(() => wholeHint(q, t("Find a provider")), () => {});
+  // at once when it can: signInSeen measures the sheet right after a redraw
+  addFloat(() => wholeHint(q, t("Find a provider")));
   const c = el("button", "text custom" + (editing?.custom ? " on" : ""));
   c.append(svg(PLUS, 11, 1.8), t("Custom provider"));
   c.dataset.pick = "custom";
@@ -7513,10 +7536,19 @@ async function openPlugins(q) {
   window.pluginQuery?.(q || "");
 }
 
+// addFloat: a call into the add sheet's own script (addfloat.js), at once
+// when that is in; no: what to do when it can't be had
+function addFloat(go, no = () => {}) {
+  window.signInSeen ? go() : import("./addfloat.js").then(go, no);
+}
+// signInFrom: a sign-in started by a press, e, that takes the reader to it
+// (signInSeen); go: scrollOnPurpose of that press
+function signInFrom(e, go, id, o) {
+  addFloat(() => signInSeen(e, go, id, o), () => startSignIn(id, false, undefined, o));
+}
+
 // pluginSignIn: a plugin's provider signed in to as every subscription is,
-// in the Providers add sheet. Its sign-in is drawn at the sheet's foot,
-// under every tile: the click that asked for it, on the Plugins page, takes
-// the reader there, with room around it for what the sign-in asks next.
+// in the Providers add sheet, from the Plugins page.
 async function pluginSignIn(id, e) {
   const go = scrollOnPurpose(e, 3000);
   if (!await show("providers")) return;
@@ -7524,10 +7556,7 @@ async function pluginSignIn(id, e) {
   pvListScroll = 0;
   adding = true; editing = null; draft = null; presetQuery = "";
   renderProviders();
-  startSignIn(id);
-  if (!go) return;
-  $("#addSheet .signing")?.scrollIntoView({ block: "center" });
-  arrived($("#view-providers"));
+  signInFrom(e, go, id);
 }
 
 // openProvider: a provider opened in the Providers tab
@@ -7603,7 +7632,7 @@ function subTile(x) {
     markAdded(b, x.single ? 1 : n);
     b.title += "\n" + (x.single ? t("Signed in") : t(n === 1 ? "1 account" : "{n} accounts", { n })) + " · " + t(x.single ? "signed in · click to switch account" : "click to add another account");
   }
-  b.onclick = () => startSignIn(x.agent, false, undefined, { where: 1 });
+  b.onclick = (e) => signInFrom(e, scrollOnPurpose(e, 3000), x.agent, { where: 1 });
   return b;
 }
 
@@ -7943,7 +7972,7 @@ function priceTypedError(ed, again) {
   const row = [...ed.querySelectorAll(".mname")].find((r) => r.querySelector("code")?.textContent === id);
   // its row is in Model settings' sheet, opened on it
   if (!row && !again) editorModels?.open?.(document.activeElement, id).then(() => priceTypedError(ed, 1), statusErr);
-  [...(row?.querySelectorAll(".mprice input") || [])].find((i) => i.value.trim() === "" && !i.placeholder)?.focus(NO_SCROLL);
+  focusStill([...(row?.querySelectorAll(".mprice input") || [])].find((i) => i.value.trim() === "" && !i.placeholder));
   editorError(t("{id} has no list price: give its input and output prices", { id }), "warn");
   return true;
 }
@@ -8228,6 +8257,12 @@ function shown(x) {
   for (let d = x?.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
   return x;
 }
+// focusStill puts the focus in the field a Save refused over, the folds it is
+// in open, and the sheet stays where it is
+function focusStill(x) {
+  shown(x)?.focus(NO_SCROLL);
+  modalPin?.still(x);
+}
 // advFold makes every Advanced fold, a page's and an editor's (the owner,
 // 11-27: 从根上避免这种垃圾布局; billion-context's had the toolbar's
 // .lib-more class, an inline-flex row, so its summary sat left of its
@@ -8342,7 +8377,7 @@ function advancedSet(d, p) {
     !!(p?.accessKey && (p.accessKey.id || p.accessKey.secretSet));
 }
 function priceRateError(ed) {
-  shown(ed.querySelector("input.price-rate"))?.focus(NO_SCROLL);
+  focusStill(ed.querySelector("input.price-rate"));
   return editorError(t("Price rate: a number from 0 to 1000, at most three decimals"), "warn");
 }
 // concurrencyDraft: the editor's text of a provider's limits and rates;
@@ -8380,7 +8415,7 @@ function concurrencyOfDraft(k = "concurrency") {
   return +v;
 }
 function concurrencyError(ed, c = "concurrency", m = t("Requests at once: a whole number from 0 to 1000")) {
-  shown(ed.querySelector("input." + c))?.focus(NO_SCROLL);
+  focusStill(ed.querySelector("input." + c));
   return editorError(m, "warn");
 }
 const accountsError = (ed) => concurrencyError(ed, "max-accounts", t("Accounts at once: a whole number from 0 to 1000"));
@@ -8875,9 +8910,11 @@ function iconPicker(ed) {
 
 // ---------- modal ----------
 // The provider editor opens as a dialog over the page; Escape, the backdrop
-// or Cancel close it. As on iOS it grows out of what was pressed, on a
-// spring, and closing folds it back into that (still there, re-rendered or
-// not); with nothing pressed it rises from a little below.
+// or Cancel close it. As on iOS it grows out of what was pressed, and
+// closing folds it back into that (still there, re-rendered or not); with
+// nothing pressed it rises from a little below. It lands at speed: a curve
+// that creeps in, or a spring that draws back, holds thin lines between two
+// pixels, where they lose half their light and blink (chen, B004).
 const SPRING = CSS.supports?.("animation-timing-function", "linear(0, 1)")
   ? "linear(0, 0.0203, 0.0723, 0.1448, 0.2292, 0.3188, 0.4086, 0.4951, 0.576, 0.6498, 0.7157, 0.7735, 0.8232, 0.8654, 0.9005, 0.9293, 0.9525, 0.9708, 0.9849, 0.9956, 1.0033, 1.0087, 1.0122, 1.0142, 1.015, 1.0151, 1.0146, 1.0136, 1.0124, 1.0111, 1.0097, 1.0084, 1.0071, 1.0059, 1.0049, 1.0039, 1.0031, 1.0024, 1.0018, 1.0013, 1)"
   : "cubic-bezier(.2, .9, .25, 1.02)";
@@ -9096,7 +9133,7 @@ $("#modal").addEventListener("keydown", (e) => {
 });
 // A dialog stays centred while it fills in, until the reader's first press
 // or key (the owner 10-24); then it holds what was last pressed in place.
-const modalHold = { off: 0, at: null, y: 0, cap: null, capSet: "", touched: false, copy: null, box: "" };
+const modalHold = { off: 0, at: null, y: 0, scroll: 0, full: 0, h: 0, cap: null, capSet: "", touched: false, copy: null, box: "" };
 // openModal giving a redraw's focus back: not a new place to hold
 let modalRefocus = false;
 // how far down the dialog an element sits, its animation left out: one
@@ -9126,9 +9163,11 @@ function modalDepth(a, d) {
 function modalMark(a) {
   const d = $("#modal").firstElementChild, y = modalDepth(a, d);
   if (y == null) return;
-  // a new place to hold lets go of the last one's cap, at the next change
-  if (a !== modalHold.at) modalHold.cap = null;
-  modalHold.at = a; modalHold.y = y;
+  // a new place among the fields lets go of the last one's cap, at the next
+  // change; the bar's buttons would go down with the foot
+  const b = a.closest(".ebody");
+  if (a !== modalHold.at && b) modalHold.cap = null;
+  modalHold.at = a; modalHold.y = y; modalHold.scroll = b?.scrollTop;
   // its place, its parts' scroll left out
   modalHold.screen = modalHold.off + y + modalScrolled(a);
   // its way down from its id'd part and from the dialog, for a redraw
@@ -9137,13 +9176,14 @@ function modalMark(a) {
   modalHold.ways = [...(own && own !== d && d.contains(own) ? [[own.id, way(own)]] : []), ["", way(d)]];
 }
 // the copy a redraw put for the pressed element: where it was, alike and
-// saying the same (standIn)
-function modalStandIn(d) {
+// saying the same (standIn), or with any words: one that says what it does
+// now (Show, then Hide)
+function modalStandIn(d, any) {
   const a = modalHold.at, said = a?.textContent.trim();
   for (const [id, p] of modalHold.ways || []) {
     const top = id ? d.querySelector("#" + CSS.escape(id)) : d;
     const s = top && p.reduce((n, i) => n?.children[i], top);
-    if (s && a && s.tagName === a.tagName && s.classList[0] === a.classList[0] && s.textContent.trim() === said) return s;
+    if (s && a && s.tagName === a.tagName && s.classList[0] === a.classList[0] && (any || s.textContent.trim() === said)) return s;
   }
   // or moved among its own (a time's field gone before Off)
   const [id] = modalHold.ways?.[0] || [], top = id && d.querySelector("#" + CSS.escape(id));
@@ -9166,15 +9206,16 @@ function holdModal(later) {
   let y = modalDepth(modalHold.at, d), stood = false;
   // a redraw's copy openModal found (the pressed one of several alike, a
   // refresh button it put back), held as one standIn finds
-  const copy = modalHold.copy;
+  const copy = modalHold.copy, depth = modalDepth(copy, d);
   modalHold.copy = null;
-  if (copy?.isConnected && d.contains(copy)) { const c = modalDepth(copy, d); if (c != null) { modalHold.at = copy; y = c; stood = true; } }
+  if (depth != null) { modalHold.at = copy; y = depth; stood = true; }
   if (y == null && !modalHold.at?.isConnected) {
     const s = modalStandIn(d);
     if (s) { modalHold.at = s; y = modalDepth(s, d); stood = y != null; }
   }
+  const b = y != null && modalHold.at.closest(".ebody");
   if (y == null && d.contains(document.activeElement)) { modalHold.at = document.activeElement; y = modalDepth(modalHold.at, d); }
-  const c = getComputedStyle(m), h = d.getBoundingClientRect().height;
+  const c = getComputedStyle(m), h = d.offsetHeight;
   const space = m.clientHeight - parseFloat(c.paddingTop) - parseFloat(c.paddingBottom);
   if (!modalHold.touched) {
     // untouched: centred, as it opened, over what it holds now; measured
@@ -9183,7 +9224,7 @@ function holdModal(later) {
     // growing from short would take a frame a step to reach the middle, and
     // one let go by a resize would be centred at its held height
     d.style.maxHeight = "100%";
-    modalHold.off = Math.max(0, (space - Math.min(d.offsetHeight, space)) / 2);
+    modalHold.off = Math.max(0, (space - (modalHold.h = d.offsetHeight)) / 2);
     modalHold.cap = null;
     d.style.top = modalHold.off + "px";
     modalHold.capSet = "";
@@ -9191,28 +9232,46 @@ function holdModal(later) {
     modalHold.screen = modalHold.off + modalHold.y + modalScrolled(modalHold.at);
     return;
   }
+  // fields scrolled to their end and now fewer (Custom's login gone as
+  // Direct is picked) come down under what was pressed, and a dialog as tall
+  // as the window has no room to go up by it: it gives that up at its foot,
+  // as one that needn't scroll does, to no less than half its room. Not
+  // for a redraw, short only until its rows come in
+  const a = modalHold.at, y0 = modalHold.y, s0 = modalHold.scroll;
+  const fell = () => {
+    if (!b || stood || b.scrollTop + b.clientHeight < b.scrollHeight - 1) return 0;
+    const n = Math.min(s0 - b.scrollTop, (modalDepth(a, d) ?? y0) - y0, d.offsetHeight - space / 2);
+    return n < 1 ? 0 : n;
+  };
+  // grown again (a fold opened once more), they have their room back
+  if (b && b.scrollHeight > modalHold.full + 1) modalHold.cap = null;
   // The top recovered from a press's scale can be a fraction of a pixel
   // off. As for the scroll correction below, don't add that to each press.
-  const shift = y == null ? 0 : modalHold.y - y;
+  const shift = y == null ? 0 : y0 - y + fell();
   const want = modalHold.off + (Math.abs(shift) < 0.5 ? 0 : shift);
   // grown to the window's foot it stays, capped there, its fields scrolling;
   // it moves up only for a window grown too short to show half of it
   modalHold.off = Math.max(0, Math.min(want, Math.max(space - h, modalHold.off), space / 2));
-  if (y != null && want < -0.5) {
-    // no room above: the fields over a button below them give way
-    const body = d.querySelector(".ebody");
-    if (body && !body.contains(modalHold.at)) modalHold.cap = Math.max(0, h + want);
-  }
+  // no room above: the fields over a button below them give way. That keeps
+  // a dialog from growing; it never makes one shorter than it was, or than
+  // half the window
+  if (want < -0.5 && d.querySelector(".ebody")?.contains(modalHold.at) === false) modalHold.cap = Math.max(modalHold.h, space / 2, h + want);
   d.style.top = modalHold.off + "px";
   const cap = () => {
     if (m.classList.contains("held") && modalCap() !== modalHold.capSet) d.style.maxHeight = modalHold.capSet = modalCap();
+    const n = fell();
+    if (n) {
+      // (Chromium would scroll them back to where they were as they grow)
+      b.style.overflowAnchor = "none";
+      modalHold.cap = d.offsetHeight - n;
+      d.style.maxHeight = modalHold.capSet = modalCap();
+      b.scrollTop += n;
+    }
     // at the window's edge, a redrawn copy of the pressed element is held
     // by scrolling its part; the element itself pushed down (a fold's
     // button) stays. In content terms, so a scroll put back is no move
-    const at = modalHold.at;
-    if (y == null || !at?.isConnected) return;
-    const now = modalDepth(at, d);
-    if (now == null) return;
+    const at = modalHold.at, now = modalDepth(at, d);
+    if (y == null || now == null) return;
     const at0 = modalHold.off + now + modalScrolled(at);
     if (!stood || modalHold.screen == null) { modalHold.screen = at0; return; }
     // a key switched off or on can move its row (the key in use goes
@@ -9230,66 +9289,18 @@ function holdModal(later) {
       return;
     }
   };
-  if (later) requestAnimationFrame(() => { cap(); keepPin(); });
-  else { cap(); keepPin(); }
+  if (later) requestAnimationFrame(() => { cap(); modalPin?.keep(); });
+  else { cap(); modalPin?.keep(); }
   // measured once the cap is set, which can move it
   if (y != null) modalHold.y = modalDepth(modalHold.at, d) ?? y;
+  modalHold.scroll = b?.scrollTop;
+  modalHold.full = b?.scrollHeight;
+  modalHold.h = d.offsetHeight;
 }
-// modalPin: the field being typed in stays where the reader left it on the
-// screen. Only the reader's wheel, touch, press or scroll key moves it; a
-// redraw drawn short before its rows come in, or a scroll no one asked for,
-// is put back (CattenLinger on X, KDE: the provider editor jumped up as he
-// typed in its proxy field, an engine with no scroll anchoring to put it
-// back). A field not seen whole where it is held is let be revealed.
-const modalPin = { el: null, y: 0, until: 0, down: false };
-const typedField = (a) => !!a?.matches?.("textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=color], [type=file])");
-function pinScroller(a) {
-  for (let x = a?.parentElement; x && x.id !== "modal"; x = x.parentElement) if (/auto|scroll/.test(getComputedStyle(x).overflowY)) return x;
-  return null;
-}
-const pinDepth = (a, s) => a.getBoundingClientRect().top - s.getBoundingClientRect().top - s.clientTop;
-function pinField(a) {
-  const s = typedField(a) && $("#modal").contains(a) && pinScroller(a);
-  modalPin.el = s ? a : null;
-  if (s) modalPin.y = pinDepth(a, s);
-}
-const readerMoves = () => modalPin.down || performance.now() < modalPin.until;
-function keepPin() {
-  const a = modalPin.el;
-  if (!a) return;
-  if (a !== document.activeElement || !a.isConnected) { modalPin.el = null; return; }
-  const s = pinScroller(a);
-  if (!s) return;
-  if (readerMoves()) { modalPin.y = pinDepth(a, s); return; }
-  const by = pinDepth(a, s) - modalPin.y;
-  if (Math.abs(by) < 0.5) return;
-  if (modalPin.y < 0 || modalPin.y + a.offsetHeight > s.clientHeight) { modalPin.y = pinDepth(a, s); return; }
-  s.scrollTop += by;
-}
-{
-  const m = $("#modal");
-  const free = (ms) => { modalPin.until = Math.max(modalPin.until, performance.now() + ms); };
-  m.addEventListener("wheel", () => free(600), { capture: true, passive: true });
-  m.addEventListener("touchstart", () => { modalPin.down = true; }, { capture: true, passive: true });
-  // a press in a field places its caret; one elsewhere (a scrollbar, a
-  // button) is the reader's, and what it does too
-  m.addEventListener("pointerdown", (e) => {
-    if (typedField(e.target)) return;
-    modalPin.down = true;
-    modalPin.el = null;
-  }, true);
-  const up = () => { if (modalPin.down) { modalPin.down = false; free(400); } };
-  for (const ev of ["pointerup", "pointercancel", "touchend", "touchcancel"]) addEventListener(ev, up, true);
-  m.addEventListener("keydown", (e) => {
-    // typing in the field holds it; a key that moves the focus or scrolls
-    // is the reader's (Tab, Page Up, Enter on a button)
-    if (!typedField(e.target) || /^(Tab|Enter|Escape|PageUp|PageDown|ArrowUp|ArrowDown)$/.test(e.key)) return free(600);
-    if (modalPin.el !== e.target) pinField(e.target);
-  }, true);
-  // a field the reader moved to, its reveal included, once it is shown
-  m.addEventListener("focusin", (e) => { if (!modalRefocus) requestAnimationFrame(() => document.activeElement === e.target && pinField(e.target)); }, true);
-  m.addEventListener("scroll", keepPin, true);
-}
+// modalPin (modalpin.js): the field being typed in stays where the reader left
+// it on the screen. Brought in with the first dialog, its focus.
+let modalPin = null;
+$("#modal").addEventListener("focusin", () => import("./modalpin.js").catch(() => {}), { capture: true, once: true });
 {
   const m = $("#modal"), d = m.firstElementChild, later = () => holdModal(true);
   new ResizeObserver(later).observe(d);
@@ -9338,16 +9349,19 @@ function openModal(content, quiet) {
   for (const c of ["wide", "roomy", "wn-outlined"]) d.classList.toggle(c, content.classList.contains(c));
   // Keep focus through a redraw of an open editor.
   const active = d.contains(document.activeElement) ? document.activeElement : null;
-  const focusID = active?.id;
   // found again by what it is and says, its aria-label or its label's
   // words: the same one of several alike (each account's Refresh this
   // card); by its place among the controls only when none is, since a
   // block gone above it moves that place (the tick under switch-only gave
-  // the focus and the hold to Import accounts below it, #6645)
-  const ctl = "input, textarea, select, button";
-  const said = (n) => n.tagName + n.type + (n.getAttribute("aria-label") ?? (n.closest("label") || n).textContent);
-  const me = active && said(active), alike = (n) => [...n.querySelectorAll(ctl + ", [aria-label]")].filter((c) => said(c) == me);
-  const focusIndex = active ? [...d.querySelectorAll(ctl)].indexOf(active) : -1, focusNth = alike(d).indexOf(active);
+  // the focus and the hold to Import accounts below it, #6645). Alike is in
+  // the same kind of row too: the bar's Remove, the provider's, taken for
+  // that of an account just removed, was held at that one's height and cut
+  // the dialog to a strip (huige545 on X). By its number a button is only
+  // another button (WebKit scrolls to a field), never the bar's Remove
+  const tag = active?.tagName, ctl = (tag == "BUTTON" ? "" : "input, textarea, select, ") + "button:not(.bar .danger)";
+  const said = (n) => n.type + n.parentNode.classList[0] + (n.getAttribute("aria-label") ?? (n.closest("label") || n).textContent);
+  const me = active && said(active), alike = (n) => [...n.querySelectorAll(tag)].filter((c) => said(c) == me);
+  const focusIndex = [...d.querySelectorAll(ctl)].indexOf(active), focusNth = alike(d).indexOf(active);
   const held = !fresh && d.contains(modalHold.at) ? modalHold.at : null;
   if (fresh) modalReturnFocus = document.activeElement;
   d.replaceChildren(content);
@@ -9358,22 +9372,24 @@ function openModal(content, quiet) {
   if (title) { title.id = "modalTitle"; d.setAttribute("aria-labelledby", title.id); d.removeAttribute("aria-label"); }
   else { d.removeAttribute("aria-labelledby"); d.setAttribute("aria-label", t("Settings")); }
   m.hidden = false;
-  if (fresh) modalBackground(true);
-  if (fresh) markModalSaved();
+  if (fresh) modalBackground(true), markModalSaved();
   const keyID = active?.matches(".key-switch") && active.closest("[data-account-id]")?.dataset.accountId;
-  const focus = keyID && content.querySelector(`[data-account-id="${CSS.escape(keyID)}"] .key-switch`)
-    || focusID && content.querySelector("#" + CSS.escape(focusID))
+  let focus = keyID && content.querySelector(`[data-account-id="${CSS.escape(keyID)}"] .key-switch`)
+    || active?.id && content.querySelector("#" + CSS.escape(active.id))
     || alike(content)[focusNth]
-    || content.querySelectorAll(ctl)[focusIndex];
+    || active && held === active && modalStandIn(d, true);
   // the focus given back is not a press: what was pressed stays held, by
-  // the element a redraw put back or by the focused copy of it
+  // the element a redraw put back or by the focused copy of it. One found
+  // by its number alone is another control: held where a removed account's
+  // Remove was, it scrolled the list
   const copy = held && (content.contains(held) ? held : held === active && focus) || null;
+  focus ||= content.querySelectorAll(ctl)[focusIndex];
   modalRefocus = !!copy;
   try { (focus || content.querySelector("input:not([disabled]), textarea, select, button:not([disabled])") || d).focus(NO_SCROLL); }
   finally { modalRefocus = false; }
   // the field typed in, drawn again, is held where it was (modalPin)
-  if (modalPin.el && modalPin.el === active) modalPin.el = focus && said(focus) === me && focus === document.activeElement && typedField(focus) ? focus : null;
-  modalHold.copy = copy;
+  if (modalPin?.el && modalPin.el === active) modalPin.el = focus && said(focus) === me && focus === document.activeElement && modalPin.typed(focus) ? focus : null;
+  if (!(modalHold.copy = copy)) modalHold.cap = null;
   const body = content.querySelector(":scope > .ebody");
   if (body) { body.scrollTop = top; if (wasHolds && body.scrollHeight > body.clientHeight + 1) body.classList.add("holds"); } // a re-render keeps the place
   for (const [k, top] of kept) { const n = content.querySelector(`[data-keep="${CSS.escape(k)}"]`); if (n) n.scrollTop = top; }
@@ -9398,7 +9414,7 @@ function openModal(content, quiet) {
   m.animate([{ ...veilOff(), offset: 0 }], { duration: 280, easing: "ease-out" });
   if (calm()) { d.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160 }); return; }
   const to = d.getBoundingClientRect(), from = originRect(modalOrigin);
-  const grow = d.animate(from ? [morphFrom(from, to), { transform: "none", clipPath: MORPH_REST }] : [{ transform: "translateY(24px) scale(.94)" }, { transform: "none" }], { duration: 440, easing: SPRING });
+  const grow = d.animate(from ? [morphFrom(from, to), { transform: "none", clipPath: MORPH_REST }] : [{ transform: "translateY(24px) scale(.94)" }, { transform: "none" }], { duration: from ? 280 : 180, easing: "cubic-bezier(.2, .8, .4, .88)" });
   d.animate([{ opacity: 0 }, { opacity: 1 }], { duration: from ? 140 : 240, easing: "ease-out" });
   if (!from) return;
   // an editor can settle its size after it was measured (a provider's grew
@@ -9592,7 +9608,7 @@ function slides(list) {
   for (const d of due) if (d.set) thumbs.set(...d.set);
   thumbsPut(moves.map(({ th, to }) => [th, to]));
   for (const { th, from, to } of moves) {
-    if (!from || thumbSame(from, to)) continue;
+    if (!from || thumbSame(from, to) || calm()) continue;
     // the height is the strip's unless it wraps: only a wrapped one's glides
     const f = thumbAt(from), t = thumbAt(to);
     if (from.h && to.h) { f.height = from.h + "px"; t.height = to.h + "px"; }
@@ -9663,7 +9679,7 @@ function baseAPIOf(p) {
 
 // draftOf is a saved provider as its editor's form holds it.
 function draftOf(p) {
-  return { id: p.id, name: p.name, preset: p.preset, chat: p.chat, responses: p.responses, anthropic: p.anthropic, gemini: p.gemini || "", decisions: p.decisions, catalog: p.catalog, decide: p.decide || "", key: "", api: baseAPIOf(p), chosen: pickedOf(p), match: [...p.match || []], matched: p.matched || [], none: !!p.noModels, best: !!p.bestInFamily, free: !!p.freeOnly, extra: [], headers: headerRows(p.headers), extraBody: extraBodyText(p.extraBody), replyHeaders: (p.replyHeaders || []).join(", "), passHeaders: (p.passHeaders || []).join(", "), icon: p.icon || "", iconFrom: p.iconFrom || "", fallback: [...(p.fallback || [])], unlisted: !!p.unlisted, hiddenDrawers: [...(p.hiddenDrawers || [])], hiddenVideomakers: [...(p.hiddenVideomakers || [])], hiddenApiModels: [...(p.hiddenApiModels || [])], searches: !!p.searches, unredacted: !!p.unredacted, countFree: !!p.countFree, billing: p.billing || "", insecureTLS: !!p.insecureTLS, http1: !!p.http1, clientCert: p.clientCert || "", clientKey: p.clientKey || "", serverCA: p.serverCA || "", serverPin: p.serverPin || "", resolve: p.resolve, addresses: [...(p.addresses || [])], socket: p.socket || "", ...limitRestBody({}, p), retryCount: p.retryCount ?? null, noBalanceProbe: !!p.noBalanceProbe, upstreamProviders: !!p.upstreamProviders, passErrors: !!p.passErrors, imageFilesOff: !!p.imageFilesOff, nativeFetch: !!p.nativeFetch, flex: !!p.flex, nativeCompaction: !!p.nativeCompaction, passUserAgent: p.passUserAgent !== false, pinUpstream: !!p.pinUpstream, authHeader: p.authHeader || "", balanceURL: p.balanceURL || "", balancePath: p.balancePath || "", balanceMethod: p.balanceMethod || "", modelsURL: p.modelsURL || "", listOff: !!p.listOff, contexts: contextsText(p.contexts), outputs: contextsText(p.outputs), compacts: contextsText(p.compacts), keysUrl: p.keysUrl || "", ...proxyDraft(p), ...concurrencyDraft(p), rateWindows: (p.rateWindows || []).map((w) => ({ ...w })) };
+  return { id: p.id, name: p.name, preset: p.preset, chat: p.chat, responses: p.responses, anthropic: p.anthropic, gemini: p.gemini || "", decisions: p.decisions, catalog: p.catalog, decide: p.decide || "", key: "", api: baseAPIOf(p), chosen: pickedOf(p), match: [...p.match || []], matched: p.matched || [], none: !!p.noModels, best: !!p.bestInFamily, free: !!p.freeOnly, away: p.picksAway || [], picking: !!p.picksAway?.[0], extra: [], headers: headerRows(p.headers), extraBody: extraBodyText(p.extraBody), replyHeaders: (p.replyHeaders || []).join(", "), passHeaders: (p.passHeaders || []).join(", "), icon: p.icon || "", iconFrom: p.iconFrom || "", fallback: [...(p.fallback || [])], unlisted: !!p.unlisted, hiddenDrawers: [...(p.hiddenDrawers || [])], hiddenVideomakers: [...(p.hiddenVideomakers || [])], hiddenApiModels: [...(p.hiddenApiModels || [])], searches: !!p.searches, unredacted: !!p.unredacted, countFree: !!p.countFree, billing: p.billing || "", insecureTLS: !!p.insecureTLS, http1: !!p.http1, clientCert: p.clientCert || "", clientKey: p.clientKey || "", serverCA: p.serverCA || "", serverPin: p.serverPin || "", resolve: p.resolve, addresses: [...(p.addresses || [])], socket: p.socket || "", ...limitRestBody({}, p), retryCount: p.retryCount ?? null, noBalanceProbe: !!p.noBalanceProbe, upstreamProviders: !!p.upstreamProviders, passErrors: !!p.passErrors, imageFilesOff: !!p.imageFilesOff, nativeFetch: !!p.nativeFetch, flex: !!p.flex, nativeCompaction: !!p.nativeCompaction, passUserAgent: p.passUserAgent !== false, pinUpstream: !!p.pinUpstream, authHeader: p.authHeader || "", balanceURL: p.balanceURL || "", balancePath: p.balancePath || "", balanceMethod: p.balanceMethod || "", modelsURL: p.modelsURL || "", listOff: !!p.listOff, contexts: contextsText(p.contexts), outputs: contextsText(p.outputs), compacts: contextsText(p.compacts), keysUrl: p.keysUrl || "", ...proxyDraft(p), ...concurrencyDraft(p), rateWindows: (p.rateWindows || []).map((w) => ({ ...w })) };
 }
 
 // duplicateProvider opens the Add form on a copy of p, its key p's unless another is pasted (#268).
@@ -9671,7 +9687,7 @@ function duplicateProvider(p) {
   const name = t("{name} copy", { name: p.name });
   editing = p.preset && providers.presets.some((x) => x.id === p.preset) ? { preset: p.preset } : { custom: true };
   const d = draftOf(p);
-  draft = { ...d, id: slug(name), name, chosen: [], extra: d.chosen, copyOf: p.id };
+  draft = { ...d, id: slug(name), name, chosen: [], extra: [...d.chosen, ...d.away], away: [], picking: false, copyOf: p.id };
   if (p.zhipuTeam) draft.zhipuTeam = { org: p.zhipuTeam.org || "", project: p.zhipuTeam.project || "" };
   if (p.vertex) draft.vertex = { project: p.vertex.project || "", location: p.vertex.location || "", credentials: p.vertex.credentials || "", impersonate: p.vertex.impersonate || "", baseUrl: p.vertex.baseUrl || "" };
   renderProviders();
@@ -9982,7 +9998,7 @@ function drawEditor(p, presetID) {
   if (p?.account) {
     const a = p.account, sub = subOf(a.agent);
     if (sub) {
-      if (a.agent === "claude" && !p.switchOnly) ed.append(claudeModeRow());
+      if (a.agent === "claude" && !p.switchOnly) ed.append(claudeModeRow(p.models));
       // switched connected or not (Greatrobbort on X)
       const via = a.wsl ? t("Runs through WSL · {distro}: Claude Code there signs in and answers; Windows has none of its own.", { distro: a.wsl }) + " " : "", alone = /^c(laude|odex)$/.test(a.agent) ? " " + t("Just want accounts switched? {agent} needn't be connected to magpie.", { agent: a.agentName }) : "";
       // a subscription whose agent keeps a sign-in of its own says so,
@@ -10066,7 +10082,7 @@ function drawEditor(p, presetID) {
       const own = accountProxiesOfDraft();
       if (own.missing) {
         const line = [...ed.querySelectorAll(".acct-proxy")].find((x) => x.dataset.user.toLowerCase() === own.missing);
-        shown(line?.querySelector(".proxy-url"))?.focus(NO_SCROLL);
+        focusStill(line?.querySelector(".proxy-url"));
         return editorError(t("Proxy of {user}: type its address, like http://127.0.0.1:7890", { user: line?.querySelector(".who")?.textContent || line?.dataset.user || own.missing }), "warn");
       }
       const maxConcurrency = concurrencyOfDraft();
@@ -10082,7 +10098,7 @@ function drawEditor(p, presetID) {
       if (priceTypedError(ed)) return;
       const picked = accountModelsDraft(p);
       if (picked === false) return pickError();
-      const body = { id: p.id, models: chosenIds(), byHand: addedIds(), match: draft.match, noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), unlisted: draft.unlisted, ...self.mediaHidden?.(draft), fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, imageSide: self.imageSideOf?.(ed), proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction && { nativeCompaction: !!draft.nativeCompaction }), ...(p.takesSocket && { socket: draft.socket || "" }), ...routingOfDraft(p) };
+      const body = { id: p.id, models: chosenIds(), byHand: addedIds(), match: draft.match, noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), ...awayDropped(p), unlisted: draft.unlisted, ...self.mediaHidden?.(draft), fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, imageSide: self.imageSideOf?.(ed), proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction && { nativeCompaction: !!draft.nativeCompaction }), ...(p.takesSocket && { socket: draft.socket || "" }), ...routingOfDraft(p) };
       if (restOff) limitRestBody(body, draft);
       saving(saveBtn, t("Saving…"));
       saveAccountModelsDraft(picked).then(() => savePluginOptions(subOf(a.agent))).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, t("{name} saved", { name: p.name })), (e) => { doneSaving(saveBtn); editorError(e.message || String(e)); }); };
@@ -10170,7 +10186,7 @@ function drawEditor(p, presetID) {
     if (curlBase && !c.api) notes.push(t("Its URL isn't an address ending in /chat/completions, /messages or /responses: type the base URL."));
     if (curlBase && c.urlHole) notes.push(t("Replace {part} in the base URL.", { part: c.urlHole }));
     if (c.placeholder) notes.push(t("Its key, {key}, only stands for one: paste your own API key.", { key: c.placeholder }));
-    if (!c.key) shown(key)?.focus({ preventScroll: true });
+    if (!c.key) focusStill(key);
     editorError(notes.join(" "), "note");
     return true;
   };
@@ -10737,22 +10753,22 @@ function drawEditor(p, presetID) {
     if (keyNote && draft.keyName?.trim() && splitKeys(draft.key || "").length < 2) body.keyName = draft.keyName.trim();
     if (isNew && draft.copyOf) body.copyOf = draft.copyOf;
     const xb = extraBodyOf(draft.extraBody);
-    if (xb.error) { shown(ed.querySelector(".extra-body textarea"))?.focus(NO_SCROLL); return editorError(t("Extra body: {why}", { why: xb.error }), "warn"); }
+    if (xb.error) { focusStill(ed.querySelector(".extra-body textarea")); return editorError(t("Extra body: {why}", { why: xb.error }), "warn"); }
     body.extraBody = xb.value;
     const rh = replyHeadersOf(draft.replyHeaders);
-    if (rh.error) { shown(ed.querySelector(".reply-headers"))?.focus(NO_SCROLL); return editorError(t("Reply headers: {why}", { why: rh.error }), "warn"); }
+    if (rh.error) { focusStill(ed.querySelector(".reply-headers")); return editorError(t("Reply headers: {why}", { why: rh.error }), "warn"); }
     body.replyHeaders = rh.value;
     const ph = replyHeadersOf(draft.passHeaders, true);
-    if (ph.error) { shown(ed.querySelector(".pass-headers"))?.focus(NO_SCROLL); return editorError(t("Request headers to pass: {why}", { why: ph.error }), "warn"); }
+    if (ph.error) { focusStill(ed.querySelector(".pass-headers")); return editorError(t("Request headers to pass: {why}", { why: ph.error }), "warn"); }
     body.passHeaders = ph.value;
     if (decides || custom) body.decide = (draft.decide || "").trim();
     body.decisions = draft.decisions?.trim();
-    if ((body.decide || "").includes(WORKSPACE)) { ed.querySelector(".workspace-id")?.focus(NO_SCROLL); return editorError(t("Give the workspace ID your API key belongs to, or pick the Token Plan"), "warn"); }
+    if ((body.decide || "").includes(WORKSPACE)) { focusStill(ed.querySelector(".workspace-id")); return editorError(t("Give the workspace ID your API key belongs to, or pick the Token Plan"), "warn"); }
     if (custom) {
       // the API picked for the Base URL is saved with it, and one left with
       // no URL is said rather than lost: the editor would open on another
       if (!(draft[apiField[draft.api]] || "").trim() && ["chat", "responses", "anthropic", "gemini", "decide"].some((k) => (draft[k] || "").trim())) {
-        ed.querySelector(".base-url")?.focus(NO_SCROLL);
+        focusStill(ed.querySelector(".base-url"));
         return editorError(t("Base URL: type the {api} URL, or pick the API the URL you have is for", { api: t(API_NAMES[draft.api]) }), "warn");
       }
       body.baseAPI = draft.api === "openai" ? "chat" : draft.api;
@@ -10760,7 +10776,7 @@ function drawEditor(p, presetID) {
     if (custom) { body.icon = draft.icon || "generic"; body.iconFrom = draft.iconFrom || ""; body.modelsURL = (draft.modelsURL || "").trim(); }
     if (balSlot) { body.balanceURL = (draft.balanceURL || "").trim(); body.balancePath = (draft.balancePath || "").trim(); body.balanceMethod = draft.balanceMethod || ""; body.presetBalance = !custom; }
     if (p?.takesListOff) body.listOff = !!draft.listOff;
-    if (p) { body.match = draft.match; body.fallback = draft.fallback; body.unlisted = draft.unlisted; Object.assign(body, self.mediaHidden?.(draft)); body.noModels = noneChosen(); body.bestInFamily = bestChosen(); body.freeOnly = freeChosen(); body.modelPrefs = modelPrefsOfDraft(); Object.assign(body, routingOfDraft(p)); }
+    if (p) { body.match = draft.match; body.fallback = draft.fallback; body.unlisted = draft.unlisted; Object.assign(body, self.mediaHidden?.(draft)); body.noModels = noneChosen(); body.bestInFamily = bestChosen(); body.freeOnly = freeChosen(); Object.assign(body, awayDropped(p)); body.modelPrefs = modelPrefsOfDraft(); Object.assign(body, routingOfDraft(p)); }
     body.searches = !!draft.searches && searchable();
     for (const k of ["libraryMCP", "libraryShared", "connectAgents", "reportAgents", "mediaURL", "mediaAPI", "quotaGroups", "balanceEvery", "streamOff", "streamOnly", "replayReasoning"]) if (draft[k] != null) body[k] = draft[k];
     body.pinUpstream = !!draft.pinUpstream;
@@ -10801,7 +10817,7 @@ function drawEditor(p, presetID) {
       const own = accountProxiesOfDraft();
       if (own.missing) {
         const line = ed.querySelector(`.acct-proxy[data-key="${own.missing}"]`);
-        shown(line?.querySelector(".proxy-url"))?.focus(NO_SCROLL);
+        focusStill(line?.querySelector(".proxy-url"));
         return editorError(t("Proxy of {user}: type its address, like http://127.0.0.1:7890", { user: line?.querySelector(".who")?.textContent || own.missing }), "warn");
       }
       body.accountProxies = own.map;
@@ -10824,7 +10840,7 @@ function drawEditor(p, presetID) {
     if (team) {
       // both or neither: {} clears them
       const org = (draft.zhipuTeam.org || "").trim(), project = (draft.zhipuTeam.project || "").trim();
-      if (!org !== !project) { ed.querySelector(org ? ".team-project" : ".team-org")?.focus(NO_SCROLL); return editorError(t("Team plan: give both the organization ID and the project ID"), "warn"); }
+      if (!org !== !project) { focusStill(ed.querySelector(org ? ".team-project" : ".team-org")); return editorError(t("Team plan: give both the organization ID and the project ID"), "warn"); }
       body.zhipuTeam = org ? { org, project } : {};
     }
     if (access) {
@@ -10837,16 +10853,16 @@ function drawEditor(p, presetID) {
         if (draft.sessionToken) body.sessionToken = draft.sessionToken;
         else if (draft.clearSessionToken) body.clearSessionToken = true;
       }
-      if (accessShown() && body.accessKeyID && !body.secretAccessKey && !(access.secretSet && !draft.clearAccessKey)) { adv.open = true; ed.querySelector(".volc-sk")?.focus(NO_SCROLL); return editorError(t("Give the access key's Secret too"), "warn"); }
+      if (accessShown() && body.accessKeyID && !body.secretAccessKey && !(access.secretSet && !draft.clearAccessKey)) { adv.open = true; focusStill(ed.querySelector(".volc-sk")); return editorError(t("Give the access key's Secret too"), "warn"); }
     }
     if (vertex) body.vertex = vertexOfDraft();
     if (isNew && custom && !body.name) { name.focus(); return editorError(t("Give it a name"), "warn"); }
     if (isNew && custom && !body.chat && !body.anthropic && !body.responses && !body.gemini && !body.decide) { url.focus(); return editorError(t("A base URL is needed"), "warn"); }
     if (endpoint && !body.chat && !body.responses) { endpoint.focus(); return editorError(t(pr.endpointNeeded || "Your resource's endpoint is needed"), "warn"); }
-    if (vertex && !body.vertex.project && !(draft.key || "").trim() && !p?.key?.set) { vertexProject?.focus(NO_SCROLL); return editorError(t("Google Vertex AI needs the id of your Google Cloud project"), "warn"); }
+    if (vertex && !body.vertex.project && !(draft.key || "").trim() && !p?.key?.set) { focusStill(vertexProject); return editorError(t("Google Vertex AI needs the id of your Google Cloud project"), "warn"); }
     if (address) {
       const a = (draft.address || "").trim();
-      if (localAddress(a) === null) { address.focus(NO_SCROLL); return editorError(t("Address: {v} isn't an address like http://localhost:11434", { v: a }), "warn"); }
+      if (localAddress(a) === null) { focusStill(address); return editorError(t("Address: {v} isn't an address like http://localhost:11434", { v: a }), "warn"); }
       Object.assign(body, movedURLs(draft));
     }
     editorError("");
@@ -10968,24 +10984,24 @@ function compactField(p) {
 }
 
 function compactError(ed, v) {
-  shown(ed.querySelector("input.compacts"))?.focus(NO_SCROLL);
+  focusStill(ed.querySelector("input.compacts"));
   return editorError(t("Compact at: {v} is not a number of tokens like 272k", { v }), "warn");
 }
 
 function contextError(ed, v) {
-  shown(ed.querySelector("input.contexts"))?.focus(NO_SCROLL);
+  focusStill(ed.querySelector("input.contexts"));
   return editorError(t("Context window: {v} is not a length like 128k or 1m", { v }), "warn");
 }
 
 const pickError = () => editorError(t("Pick at least one model for the account, or choose All models"), "warn");
 
 function proxyError(ed) {
-  shown(ed.querySelector(".proxy-url"))?.focus(NO_SCROLL);
+  focusStill(ed.querySelector(".proxy-url"));
   return editorError(t("Proxy: type its address, like http://127.0.0.1:7890"), "warn");
 }
 
 function outputError(ed, v) {
-  shown(ed.querySelector("input.outputs"))?.focus(NO_SCROLL);
+  focusStill(ed.querySelector("input.outputs"));
   return editorError(t("Max output: {v} is not a number of tokens like 32k", { v }), "warn");
 }
 
@@ -11150,7 +11166,8 @@ function renderImport(im) {
   if (p.models?.length) {
     const chips = el("div", "mchips");
     for (const m of p.models) {
-      const c = el("span", "mchip on", m);
+      const c = el("span", "mchip on");
+      c.append(el("span", "", m));
       if (namedFree(m)) c.append(freeBadge(false));
       chips.append(c);
     }
@@ -11518,8 +11535,15 @@ const addedIds = () => [...draft.added || [], ...typedIds(draft.typed)];
 
 // noneChosen: Select none kept, nothing picked or served (#1818)
 const noneChosen = () => !!draft.none && !chosenIds().length;
-// Picked only, none picked: Save is refused (yuancjun)
-const pickingNone = () => !!draft.picking && !chosenIds().length && !draft.match?.[0];
+// Picked only, none picked: Save is refused (yuancjun), unless its picks are
+// only away from the list now (draft.away)
+const pickingNone = () => !!draft.picking && !chosenIds().length && !draft.match?.[0] && !draft.away?.[0];
+// awayText: the picks a provider serves none without, not in its list now
+// (33333 on Discord)
+const awayText = (ids) => ids.length === 1 ? t("{model} isn't listed now", { model: ids[0] }) : t("{n} picked models aren't listed now", { n: ids.length });
+// awayDropped: Vendor's list or another way clicked while picks were away
+// gives them up; any other Save keeps waiting for them
+const awayDropped = (p) => p?.picksAway?.[0] && !draft.away?.[0] ? { delisted: [] } : {};
 // matchedIds: those a pattern picks (pickmatch.js), not picked by hand
 const matchedIds = () => draft.match?.[0] ? (draft.matched || []).filter((id) => !draft.chosen.includes(id)) : [];
 // bestChosen: Best in family kept, with nothing picked
@@ -11569,7 +11593,7 @@ function renderModels(p) {
     // the API it was asked on said, where the answer says (01huadalang:
     // 右键选择测试只能测试出是不是通的，不能说什么协议是通的)
     const via = x?.protocol ? apiLabel(x.protocol) : "";
-    c.title = !x ? t("Testing…") : x.byKey || (x.queued ? queuedSaid(x) : x.ok ? (via ? t("Answered via {api} in {took}", { api: via, took: ledTook(x.ms) }) : t("Answered in {took}", { took: ledTook(x.ms) })) : (via ? via + " · " : "") + testSaid(x));
+    c.title = (c.title && id + "\n") + (!x ? t("Testing…") : x.byKey || (x.queued ? queuedSaid(x) : x.ok ? t(via ? "Answered via {api} in {took}" : "Answered in {took}", { api: via, took: ledTook(x.ms) }) : (via ? via + " · " : "") + testSaid(x)));
   };
   // a chip's right-click tests that model alone (yonghe); off, saying why, where it can't be (ARNO)
   const noTest = modelTestWhy(p);
@@ -11577,9 +11601,11 @@ function renderModels(p) {
   const apis = modelAPIs(p);
   const apiNow = (id) => draft.modelPrefs?.[id]?.api ?? p.models.find((m) => m.id === id)?.api ?? "";
   // a model on none of the provider's APIs isn't offered and is dimmed (#2094)
-  // dashed: what the vendor's list serves (Best in family: m.best; Free
-  // only: every free one, uncut)
-  const dashed = () => p.models.filter((m) => !noAPI(m) && (draft.free ? listsFree(m) : !draft.best || m.best)).slice(0, draft.free ? 1e9 : 24).map((m) => m.id);
+  // dashed: what the vendor's list serves, as provider.Exposed does (Best
+  // in family: m.best, 48 of them; Free only: every free one, uncut, as
+  // another magpie's are; else the first 24, but for those magpie found
+  // for Bedrock)
+  const dashed = () => p.models.filter((m) => !noAPI(m) && (draft.free ? listsFree(m) : draft.best ? m.best : !m.found)).slice(0, draft.free || p.preset === "remote-magpie" ? 1e9 : draft.best ? 48 : 24).map((m) => m.id);
   const noAPI = (m) => {
     const set = draft.modelPrefs?.[m.id]?.api;
     if (set === "decide") return false;
@@ -11628,7 +11654,7 @@ function renderModels(p) {
         // each account's answer at once (accttests.js; CNYellowMaster on X)
         if (p.testPicks) acts.push({ name: "Test on every account", icon: PLAY_ICON, tip: t("One small request to each account, three at a time, to find the ones that don't answer"), run: () => modDraw("testEveryAccount", () => import("./accttests.js"), () => testEveryAccount(p, id, c, draw), statusErr) });
         // which model answered each, right or not, how fast (servedcheck.js; 蛋仔 on Discord)
-        if (p.servedCheck) acts.push({ name: "Check each account's model", icon: PLAY_ICON, run: () => modDraw("checkServed", () => import("./servedcheck.js"), () => checkServed(p, id, c), statusErr) });
+        if (p.servedCheck) acts.push({ name: p.servedCheck === 1 ? "Check which model answers" : "Check each account's model", icon: PLAY_ICON, run: () => modDraw("checkServed", () => import("./servedcheck.js"), () => checkServed(p, id, c), statusErr) });
       }
       // its id as agents and the gateway name it, to paste where a model is
       // typed (ARNO, Discord: 右击菜单除了测试模型外，还能添加拷贝模型id的功能)
@@ -11796,7 +11822,7 @@ function renderModels(p) {
     drawServes();
     drawPats();
     why.textContent = decideOnly(p) ? t("Agents never see them: a routing group picks one as its classifier.")
-      : !picks && draft.picking ? t("Pick a model first.")
+      : !picks && draft.picking ? draft.away?.[0] ? t("{models}: not in its list now, so it serves none until it is listed again.", { models: draft.away.join(", ") }) : t("Pick a model first.")
       : !picks && draft.none ? t("None selected: no agent or routing group uses its models. Its balance and usage still show. Click a model to pick it.")
       : bestChosen() && !draft.unlisted ? t(BEST_TIP, { n: 48 })
       : freeChosen() && !draft.unlisted ? t(FREE_TIP)
@@ -12239,11 +12265,12 @@ function renderModels(p) {
     b.title = t(tip, { n: v === "best" ? 48 : 24 });
     b.onclick = () => {
       if (v !== "picked" && (draft.chosen[0] || draft.match?.[0])) picksLeft = { id: p.id, picks: [...draft.chosen], match: draft.match };
-      if (v !== "picked") { draft.chosen = []; draft.match = []; draft.typed = ""; draft.none = v === "none"; draft.best = v === "best"; draft.free = v === "free"; draft.picking = false; }
+      if (v !== "picked") { draft.chosen = []; draft.match = []; draft.typed = ""; draft.none = v === "none"; draft.best = v === "best"; draft.free = v === "free"; draft.picking = false; draft.away = []; }
       else {
         if (!draft.chosen[0] && picksLeft?.id === p.id) { draft.chosen = picksLeft.picks; draft.match = picksLeft.match || []; draft.none = true; }
         // none picked: it picks none, not the first 24 (yuancjun)
         draft.picking = !draft.chosen[0] && !draft.match?.[0];
+        if (draft.picking) draft.away = p.picksAway || [];
         unpickedShown = null; draft.best = draft.free = false;
       }
       draw();
@@ -12270,7 +12297,7 @@ function renderModels(p) {
   };
   const allOff = el("button", "text action", t("Select none"));
   allOff.title = t("Unpick every model");
-  allOff.onclick = () => { draft.chosen = []; draft.match = []; draft.none = true; draft.picking = false; draw(); };
+  allOff.onclick = () => { draft.chosen = []; draft.match = []; draft.away = []; draft.none = true; draft.picking = false; draw(); };
   bulk.append(allOn, allOff);
   // unpicks those whose last test failed (H20 on Discord)
   const workOn = el("button", "text action works-only", t("Working only"));
@@ -12361,8 +12388,8 @@ function renderModels(p) {
       const r = await provTest(p.id, { ...asTyped(), test: [id], as, account });
       const x = got[id] = r.results[0];
       const api = x.protocol ? apiLabel(x.protocol) : "", took = ledTook(x.ms), model = id, error = testSaid(x);
-      status((x.queued ? model + ": " + queuedSaid(x) : x.ok ? (api ? t("{model} answered via {api} in {took}", { model, api, took }) : t("{model} answered in {took}", { model, took }))
-        : api ? t("{model} didn't answer via {api}: {error}", { model, api, error }) : t("{model} didn't answer: {error}", { model, error })) + (p.testPicks && x.account ? " · " + shownText(p, x.account) : ""), x.queued ? "" : x.ok ? "ok" : "err");
+      status((x.queued ? model + ": " + queuedSaid(x) : x.ok ? t(api ? "{model} answered via {api} in {took}" : "{model} answered in {took}", { model, api, took })
+        : t(api ? "{model} didn't answer via {api}: {error}" : "{model} didn't answer: {error}", { model, api, error })) + (p.testPicks && x.account ? " · " + shownText(p, x.account) : ""), x.queued ? "" : x.ok ? "ok" : "err");
     } catch (e) { delete got[id]; testErr(e); }
     draw();
   };
@@ -13730,7 +13757,7 @@ function renderAccounts(a, p) {
     }
     // agy-cli's and agy-tui's are read only when refreshed, each account on its own row (provider.UsageReadWhenAsked, #8908)
     if (quota && !l.lapsed) line.querySelector(".plan").after(accountRefresh(a.agent, p, l.user));
-    const aq = accountQuota(l.lapsed ? { [l.user]: { error: t(l.lapsed) } } : a.noUsage ? { [l.user]: { error: t(AGY_NO_USAGE), said: t("magpie doesn't read Antigravity's usage") } } : quota, l.user, capFor, p ? (m, w) => windowCapMeter(m, p, l.user, w) : null, a.agent);
+    const aq = accountQuota(l.lapsed ? { [l.user]: { error: t(l.lapsed) } } : a.noUsage ? { [l.user]: { error: t(AGY_NO_USAGE), said: t("magpie doesn't read Antigravity's usage") } } : loginUsage[a.agent]?.loading && !quota?.[l.user] ? null : quota, l.user, capFor, p ? (m, w) => windowCapMeter(m, p, l.user, w) : null, a.agent);
     // its plan's end, under its line (danzi002); a ChatGPT API sign-in
     // tells none, its Codex twin's reading does (tmr11235 on X)
     const until = l.until || !l.lapsed && quota?.[l.user]?.until;
@@ -13828,9 +13855,9 @@ function renderAccounts(a, p) {
 // claudeModeRow: TUI or claude -p, and why; /api/claude/mode kept 30s, the
 // row drawn by claudemode.js, loaded with its first read
 let claudeMode = null, claudeModeAt = 0, claudeModeRead = null;
-function claudeModeRow() {
+function claudeModeRow(models) {
   const box = el("div", "claude-mode");
-  const draw = () => window.claudeModeDraw(box, claudeMode);
+  const draw = () => window.claudeModeDraw(box, claudeMode, models);
   if (claudeMode && Date.now() - claudeModeAt < 30000) draw();
   else {
     claudeModeRead ||= Promise.all([api("claude/mode"), import("./claudemode.js")]).then(([m]) => { claudeMode = m; claudeModeAt = Date.now(); })
@@ -13860,21 +13887,6 @@ async function startImport(agent, accessOnly = false) {
   document.querySelector(".signing.import textarea")?.focus();
 }
 
-// Each account's allowance loads on its own and fills the rows in.
-const loginUsage = {}; // agent → { at, data: { user: quota }, loading }
-function loginUsageOf(agent) {
-  const u = (loginUsage[agent] ||= {});
-  if (!u.loading && !(Date.now() - (u.at || 0) < 60000)) {
-    u.loading = api("login/usage?agent=" + agent)
-      .then((d) => { u.data = d || {}; }, () => { u.data = u.data || {}; })
-      .finally(() => {
-        u.at = Date.now(); u.loading = null;
-        redrawAccounts(agent);
-      });
-  }
-  return u.data;
-}
-
 // the readings in: the open editor's accounts drawn again, not the page
 // and the editor around them (#5310); the focus kept on the same control
 // of the same account (by its first class: a refresh pressed is busy), as
@@ -13889,6 +13901,8 @@ function redrawAccounts(agent) {
   const f = document.activeElement, id = old.contains(f) && f.closest(".acc")?.dataset.accountId;
   const same = (l) => [...(l.querySelector(`[data-account-id="${CSS.escape(id)}"]`)?.getElementsByTagName(f.tagName) || [])].filter((x) => x.classList[0] == f.classList[0]);
   const at = id ? same(old).indexOf(f) : -1, list = renderAccounts(p.account, p), body = old.closest(".ebody"), top = body?.scrollTop;
+  // one still to come keeps its bars: the loading bird may be on them
+  window.skelKeep?.(old, list);
   old.replaceWith(list);
   // the place kept, as a full draw keeps it: the focus taken out moved it (scroll anchoring)
   if (body) body.scrollTop = top;
@@ -14052,7 +14066,10 @@ function accountRefresh(agent, p, user) {
     loginUsageOf(agent);
     await loginUsage[agent].loading;
   });
-  b.classList.remove("reading");
+  // turning till the last account is in, on through each redraw
+  const on = loginUsage[agent]?.loading && loginUsage[agent].data;
+  b.classList.toggle("reading", !!on);
+  b.querySelector("path").style.animationDelay = on ? -(performance.now() % 800) + "ms" : "";
   b.title = t("Read this account's usage again");
   return b;
 }
@@ -15998,8 +16015,10 @@ const dayOfKey = (k) => new Date(k + "T12:00:00");
 // this one way
 let chineseUnits = false, inUncached = false;
 // what the allowance cards leave off a window's reset line: "pace",
-// "whole" and "cost", and "resets" their row of resets, wherever an
-// allowance is shown (settings.CardHide, Yi_timeL on X)
+// "whole" and "cost", and "resets" all a card says of resets, the
+// Auto-use resets lines too, wherever an allowance is shown
+// (settings.CardHide, Yi_timeL on X); the editor of ChatGPT's provider keeps
+// each account's Auto-use, and hiding never turns it on or off
 let cardHide = [];
 const resetsShown = () => !cardHide.includes("resets");
 function fmtN(n) {
@@ -16555,77 +16574,10 @@ function quotaRecordedCycles(l) {
   }
   return cycles;
 }
-// The longest recorded window owns the cycle picker (usually a week).
-// Shorter windows still draw, with their own reset breaks, in that range.
-function quotaPastCycles(lines, now) {
-  const longest = lines.reduce((a, b) => {
-    const span = (l) => Math.max(...l.points.map((p) => p.reset != null && p.start != null ? p.reset - p.start : 0));
-    return span(b) > span(a) ? b : a;
-  });
-  return { line: longest, cycles: quotaRecordedCycles(longest).filter((c, i, all) => i < all.length - 1 || c.end <= now).reverse() };
-}
 const quotaCyclePicks = new Map(); // account -> recorded cycle's first reading
 const quotaCycleHolds = new Map(); // account and completed cycle -> its own estimates
-function quotaCycleHoldsOf(sub, picked) {
-  if (!sub.user || sub.from) return { windows: [], pending: false };
-  const key = usageAcctKey(sub) + "\0" + picked.id + "\0" + picked.end;
-  if (!quotaCycleHolds.has(key)) {
-    const entry = { windows: [], pending: true };
-    quotaCycleHolds.set(key, entry);
-    const args = new URLSearchParams({ provider: sub.provider, user: sub.user || "", from: new Date(picked.start).toISOString(), to: new Date(picked.end).toISOString() });
-    api("usage/quotas/history/holds?" + args).then((cards) => {
-      if (quotaCycleHolds.get(key) !== entry || !Array.isArray(cards)) return;
-      entry.windows = cards.flatMap((q) => q.windows || []);
-    }).catch(() => {}).finally(() => {
-      if (quotaCycleHolds.get(key) !== entry) return;
-      entry.pending = false;
-      if (quotaCyclePicks.get(usageAcctKey(sub)) === picked.id && quotaRange === "cycle") renderQuotas();
-    });
-  }
-  return quotaCycleHolds.get(key);
-}
-
-// One selection drives both the meters and the curve. A snapshot contains
-// only the fields history actually kept, never today's counts or holds.
-function quotaHistoryView(sub, lines = quotaLines(sub), now = Date.now()) {
-  if (quotaRange !== "cycle" || sub.error || !lines.length) return null;
-  const past = quotaPastCycles(lines, now);
-  const picked = past.cycles.find((c) => c.id === quotaCyclePicks.get(usageAcctKey(sub)));
-  if (!picked) return null;
-  const shown = lines.map((l) => {
-    const points = l === past.line ? picked.points : l.points.filter((p) => p.at >= picked.start && p.at < picked.end);
-    const last = points.at(-1);
-    return { ...l, points, cycle: l === past.line ? { start: picked.start, reset: picked.end } : last ? { start: last.start ?? points[0].at, reset: last.reset } : {} };
-  });
-  return { picked, shown };
-}
-function quotaHistoryCard(sub, { picked, shown }) {
-  const estimates = quotaCycleHoldsOf(sub, picked);
-  const windows = familyWindows(sub.windows).map((w) => {
-    // a pool's row is named "Gemini · 5 hours" already (poolWindows), its
-    // own name kept as window: history keeps it under pool and own name,
-    // so the row looked for "Gemini · Gemini · 5 hours" and said no
-    // reading in a cycle the curve drew (tmr11235 on X)
-    const name = w.pool ? w.pool + " · " + (w.window ?? w.name) : w.name;
-    const last = shown.find((l) => l.name === name)?.points.at(-1);
-    const base = { name: w.name, pool: w.pool, historyMissing: !last };
-    if (!last) return base;
-    // the server reckons a past whole for an account's own windows only
-    const est = w.pool || w.family ? null : estimates.windows.find((x) => x.name === w.name);
-    return { ...base, used: 100 - last.left, recordedAt: last.at,
-      holds: est?.holds, holdsWhy: est?.holdsWhy, holdsPending: estimates.pending,
-      resetsAt: new Date(Math.min(last.reset ?? picked.end, picked.end)).toISOString() };
-  });
-  const at = Math.max(...windows.filter((w) => !w.historyMissing).map((w) => w.recordedAt));
-  return { ...sub, windows, history: true, asOf: null, readAt: Number.isFinite(at) ? new Date(at).toISOString() : null };
-}
-function quotaCycleLength(c) {
-  let minutes = Math.max(1, Math.round((c.end - c.start) / 60e3));
-  const days = Math.floor(minutes / 1440); minutes %= 1440;
-  const hours = Math.floor(minutes / 60); minutes %= 60;
-  return [[days, "day"], [hours, "hour"], [minutes, "minute"]].filter(([n]) => n).map(([n, unit]) =>
-    new Intl.NumberFormat(intlLang(), { style: "unit", unit, unitDisplay: "short" }).format(n)).join(" ");
-}
+// quotaPastCycles, quotaHistoryView and quotaHistoryCard, a past cycle
+// picked, are in plugins/usage/page.js
 // the current cycle of a line: its start and its reset, the window's as
 // the card has it, else its last reading's
 function quotaCycle(l, now) {
@@ -17359,13 +17311,16 @@ function renderPanelUse() {
   const tools = el("span", "pu-tools");
   tools.append(...(copts.length ? [comp] : []), pick, el("span", "grow"), open);
   bar.append(per, tools);
-  const out = [bar, el("p", "usage-note", t("Calls through magpie or not; local rejections excluded from totals."))];
+  const none = l && !l.total && !l.day;
+  // why calls may be missing, in plugins/usage/page.js's words once it has run
+  const unread = l?.unread && (self.logUnread?.(l.unread) || "—");
+  const out = [bar, el("p", "usage-note", (unread && !none ? unread + " " : "") + t("Calls through magpie or not; local rejections excluded from totals."))];
   if (!l) {
     out.push(el("span", "skeleton pu-sk"), el("span", "skeleton pu-sk"));
-  } else if (!l.total && !l.day) {
-    const none = el("div", "pu-none");
-    none.append(el("b", "", t(panelUseProvider || panelUsePeriod !== "today" ? "No requests here" : "No requests today")), t("Every request an agent sends to magpie, and every call the agents' own session files record, is counted here."));
-    out.push(none);
+  } else if (none) {
+    const why = el("div", "pu-none", unread || "");
+    if (!unread) why.append(el("b", "", t(panelUseProvider || panelUsePeriod !== "today" ? "No requests here" : "No requests today")), t("Every request an agent sends to magpie, and every call the agents' own session files record, is counted here."));
+    out.push(why);
   } else {
     const hitRate = cacheHitOf(l);
     const tot = el("div", "pu-tot");
@@ -17968,7 +17923,7 @@ function autoResetStatus(user, w) {
 
 // autoResetRow: that say on an account's card, each time on a line with its switch (#719, #2078).
 function autoResetRow(q, cls) {
-  if (!autoResetKept(q)) return null;
+  if (!resetsShown() || !autoResetKept(q)) return null;
   const on = autoResetOn(q);
   const row = el("div", cls + " ar-split" + (on ? " on" : ""));
   const say = el("span", "ar-say");
@@ -18029,10 +17984,10 @@ const resetInDays = (ms, s = state?.settings) => ms >= (s?.codexResetDaysLeast |
 
 // autoResetBrief: the say and its switch beside an account's name in brief (#801).
 function autoResetBrief(q) {
-  if (!autoResetKept(q)) return null;
+  if (!resetsShown() || !autoResetKept(q)) return null;
   const on = autoResetOn(q);
   const s = el("span", "acct-auto" + (on ? " on" : ""));
-  const n = resetsShown() && q.resets?.count;
+  const n = q.resets?.count;
   if (n) s.append(el("span", "acct-auto-n", "↺ " + n + " ·"));
   s.append(el("span", "acct-auto-say", t("Auto-use")), autoResetButton(q));
   const w = autoResetWhen(q);
@@ -19551,7 +19506,7 @@ async function loadSettings() {
   // the state's copy too, which the other pages draw from (#1433)
   prefs = state.settings = s;
   applyFeatures(s.builtins);
-  setHold(useForApply(s));
+  setHold(import("./usefor.js").then(() => self.useForSet(s), () => {}));
   // the WebDAV setup can have been changed from outside the window (magpie
   // webdav at the terminal): the page's copy of it is dropped, so the page
   // is drawn from a fresh read. Coming back to the window is safe with a
@@ -19796,10 +19751,12 @@ let mirrorEditing = false, mirrorDraft = "", mirrorErr = "";
 // window[name] may be index.html's element of that id (#trayWindowsRow).
 // modDrawing: the draws of modules still being loaded, which a jump to a
 // row they draw (openSettingsAt) waits for
+// modWait: each one's own, by its name.
 let modDrawing = Promise.resolve();
+const modWait = {};
 function modDraw(name, load, f, e = () => {}) {
   if (typeof window[name] == "function") return f();
-  const p = load().then(f, e);
+  const p = modWait[name] = load().then(f, e);
   modDrawing = Promise.all([modDrawing, p]);
   return p;
 }
@@ -20749,10 +20706,10 @@ function telemetryRow(a) {
 const OMP_ADVISOR = ["advisor_review", "advisor_wait", "advisor_wake"], ompAdvisorKey = (f) => OMP_ADVISOR.includes(f.key), ompAdvisorHas = (a) => a.fields.some((f) => f.key === OMP_ADVISOR[0]);
 function ompAdvisorIn(list, a) {
   if (!ompAdvisorHas(a)) return;
-  const at = el("span");
+  const at = el("span"), put = () => at.replaceWith(...ompAdvisorRows(a));
   at.hidden = true;
   list.append(at);
-  import("./ompadvisor.js").then(() => at.replaceWith(...ompAdvisorRows(a)), () => {});
+  window.ompAdvisorRows ? put() : import("./ompadvisor.js").then(put, () => {});
 }
 const PREFS_GLYPH = "M2.75 4.75h10.5M2.75 11.25h10.5M5.75 3.25v3M10.25 9.75v3";
 let agentPrefRowEls = null;
@@ -20765,22 +20722,26 @@ function homeAgentPrefRows() {
   for (const r of agentPrefRowEls) if (!r.isConnected) box.append(r);
 }
 
+// agentRowsIn: every row an agent's settings hold is there and drawn:
+// Codex's background compaction is Settings' own, drawn once its script is in
+const agentRowsIn = (read) => Promise.all([read && loadSettings(), import("./agentrows.js")]).then(() => modWait.drawCodexAsync);
 // openAgentPrefs: the agent's own settings in a sheet, as the Manage
 // agents one opens; the settings read first, so it opens on what is set
 async function openAgentPrefs(a) {
   const ids = agentPrefsOf(a);
   if (!ids) return;
-  // its masking among them too (agentmask.js)
-  try { await Promise.all([loadSettings(), a.wired && !window.agentMaskPref && import("./agentmask.js")]); } catch (e) { return statusErr(e); }
+  // every row of it too (agentrows.js), so it opens whole
+  try { await agentRowsIn(true); } catch (e) { return statusErr(e); }
   homeAgentPrefRows();
   const ed = el("div", "editor agent-prefs");
   const head = el("div", "ehead");
   head.append(el("b", "", t("{agent} settings", { agent: a.name })));
   const list = el("div", "list prefs");
   for (const id of ids) list.append($("#" + id));
-  agentCompactIn(list, ids, a);
   if (a.telemetry) list.append(telemetryRow(a));
   ompAdvisorIn(list, a);
+  // last, as in Details
+  agentCompactIn(list, ids, a);
   const bar = el("div", "bar");
   const done = el("button", "primary", t("Done"));
   done.type = "button";
@@ -21672,7 +21633,7 @@ const FRAMES = 3, FRAMES_MS = 2000, SHUT = { n: 0, cap: 0 };
 let frameNo = 0, counting = false, purposeFrames = SHUT, flingFrames = SHUT;
 const frameWin = () => ({ n: frameNo + FRAMES, cap: performance.now() + FRAMES_MS });
 const frameOpen = (w) => frameNo < w.n && performance.now() < w.cap;
-const frameTicks = () => { frameNo++; counting = frameOpen(purposeFrames) || frameOpen(flingFrames); if (counting) requestAnimationFrame(frameTicks); };
+const frameTicks = () => { frameNo++; counting = [purposeFrames, flingFrames, modalPin?.frames ?? SHUT].some(frameOpen); if (counting) requestAnimationFrame(frameTicks); };
 const countFrames = () => { if (!counting) { counting = true; requestAnimationFrame(frameTicks); } };
 // the reader's window is open: their scroll is theirs
 const readerTurn = () => performance.now() < purposeUntil || frameOpen(purposeFrames);
@@ -21692,6 +21653,11 @@ function arrived(v) {
   readerLeaves(v);
   purposeUntil = performance.now(); purposeFrames = SHUT;
 }
+// cutOff: some of x is above or below what v shows
+function cutOff(x, v) {
+  const r = x.getBoundingClientRect(), b = v.getBoundingClientRect();
+  return r.top < b.top || r.bottom > b.bottom;
+}
 const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
 // Enter/Space can move focus to another field (opening a form, or validation).
 // Reveal that field only when the keyboard action moved it out of sight.
@@ -21703,8 +21669,7 @@ function keyboardFocus(e) {
     if (focused === before) return;
     const v = focused?.closest(".view");
     if (!v || v.hidden) return;
-    const r = focused.getBoundingClientRect(), b = v.getBoundingClientRect();
-    if ((r.top < b.top || r.bottom > b.bottom) && scrollOnPurpose(e, 400)) focused.scrollIntoView({ block: "nearest" });
+    if (cutOff(focused, v) && scrollOnPurpose(e, 400)) focused.scrollIntoView({ block: "nearest" });
   }));
 }
 // A wheel or touch may scroll before the page hears of it: what was put back
@@ -21892,9 +21857,9 @@ function backToReader(v) {
   // unless the reader scrolled it away (scrolledFrom): else a middle press's
   // button, left behind by the autoscroll, pulled the page back to it.
   const f = document.activeElement;
-  if (f && f !== document.body && f !== scrolledFrom.get(v) && v.contains(f)) {
-    const r = f.getBoundingClientRect(), b = v.getBoundingClientRect();
-    if (r.bottom > b.bottom || r.top < b.top) { readerScrolls(1000); guardUntil = purposeUntil; f.scrollIntoView({ block: "nearest" }); }
+  if (f && f !== document.body && f !== scrolledFrom.get(v) && v.contains(f) && cutOff(f, v)) {
+    readerScrolls(1000); guardUntil = purposeUntil;
+    f.scrollIntoView({ block: "nearest" });
   }
 }
 // A load come in puts the view back where the reader left it, a redraw
@@ -22221,6 +22186,8 @@ function applyFeatures(list) {
   for (const f of list) if (f.schema) magpie.configure(f.id, f.config);
   const off = new Set(list.filter((f) => !f.on).map((f) => f.id));
   if (off.size === featuresOff.size && [...off].every((id) => featuresOff.has(id))) return;
+  // the pages of what comes on (usefor.js)
+  self.useForCame?.(list);
   featuresOff = off;
   featureStyle();
   if (mode === "panel" && panelTab !== "agents") setPanelTab(panelTab); // its tab may be gone
@@ -22437,7 +22404,7 @@ async function refreshPage(kind) {
       await magpie.call("usage", "reload");
       return t("Usage refreshed");
     case "allowances":
-      await loadQuotas("all");
+      await quotasAll();
       return t("Allowances refreshed");
     case "requests":
       await loadPanelUse();
@@ -22445,7 +22412,11 @@ async function refreshPage(kind) {
   }
   state = await api("sync", {});
   renderAgents();
+  // a provider of several keys is read when each of them is (#9997)
+  const missed = [...state.unread || [], ...(state.partly || []).map((p) => `${p.name} (${t("{n} of {m} keys", { n: p.unread, m: p.keys })})`)];
   if (providers) await loadProviders();
+  // a list not read stays the one it was (#7026)
+  if (missed.length) return [t("Model lists refreshed, {n} not read: {names}", { n: missed.length, names: missed.join(t(", ")) }), "warn", 9000];
   return t("Model lists refreshed");
 }
 syncTitle();
@@ -22456,7 +22427,8 @@ $("#sync").onclick = async () => {
   b.classList.add("spin");
   const kind = refreshKind();
   try {
-    status(await refreshPage(kind), "ok");
+    const done = await refreshPage(kind);
+    Array.isArray(done) ? status(...done) : status(done, "ok");
   } catch (e) {
     status(kind === "models" ? t("Sync failed: {e}", { e: e.message }) : e.message, "err");
   } finally {

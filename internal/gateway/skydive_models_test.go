@@ -1,14 +1,18 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +21,9 @@ import (
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/imgmask"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/settings"
 	skyrelay "github.com/yetone/magpie/internal/skydive/relay"
 	"github.com/yetone/magpie/internal/skydive/turn"
@@ -63,7 +69,7 @@ func (e *skydiveEye) all() []string {
 }
 
 const (
-	skydiveClicks = `{"name":"click","arguments":{"x":400,"y":300}}`
+	skydiveClicks = `{"name":"act","arguments":{"actions":[{"do":"click","x":400,"y":300}]}}`
 	skydiveDone   = `{"name":"done","arguments":{"say":"It is open."}}`
 )
 
@@ -96,6 +102,8 @@ type skydiveMac struct {
 	said chan string // what a turn ended with
 	last chan string // an error, or the session's end
 	id   string
+
+	shows atomic.Pointer[[]byte] // its screen, where one that can be read is wanted
 }
 
 // skydiveAsksModel is a client's end and its offer to have model work the
@@ -147,7 +155,11 @@ func (m *skydiveMac) takes(msg string) {
 	switch gjson.Get(msg, "type").Str {
 	case turn.RequestEvent:
 		r, _ := turn.ParseRequest([]byte(msg))
-		for _, e := range (turn.Still{ID: r.ID, Width: 1280, Height: 720, Type: turn.StillType, At: time.Now(), Data: []byte("a picture")}).Events() {
+		data := []byte("a picture")
+		if p := m.shows.Load(); p != nil {
+			data = *p
+		}
+		for _, e := range (turn.Still{ID: r.ID, Width: 1280, Height: 720, Type: turn.StillType, At: time.Now(), Data: data}).Events() {
 			_ = m.ch.SendText(string(e))
 		}
 	case "computer.commands":
@@ -473,7 +485,7 @@ func TestSkydiveByModelMasked(t *testing.T) {
 		}
 		_, after, _ := strings.Cut(body, "type my key ")
 		word, _, _ := strings.Cut(after, " please")
-		b, _ := json.Marshal(map[string]any{"name": "type", "arguments": map[string]any{"text": word}})
+		b, _ := json.Marshal(map[string]any{"name": "act", "arguments": map[string]any{"actions": []any{map[string]any{"do": "type", "text": word}}}})
 		return []string{string(b)}, 0, ""
 	})
 	if err := settings.Save(settings.Settings{Redact: true, Skydive: true}); err != nil {
@@ -494,6 +506,116 @@ func TestSkydiveByModelMasked(t *testing.T) {
 			if text, _ := c.told.Text(); text != "" || c.RequestBody != "" {
 				t.Errorf("kept: %q %q", c.RequestBody, text)
 			}
+		}
+	}
+}
+
+// skydiveReader finds the secret in every picture.
+type skydiveReader struct{}
+
+func (skydiveReader) Name() string { return "test" }
+
+func (skydiveReader) Read(*image.RGBA) ([]imgmask.Line, error) {
+	return []imgmask.Line{{{Text: skydiveSecret, Box: image.Rect(100, 100, 900, 130)}}}, nil
+}
+
+// What the masking covers in a picture can still be copied: the model types
+// the name drawn over it, as it is told to, and the client gets the text.
+func TestSkydiveByModelCopiesCovered(t *testing.T) {
+	name, _ := redact.Mask(skydiveSecret, redact.Options{Secrets: true})
+	if !strings.HasPrefix(name, "{{") {
+		t.Fatalf("the secret goes as %q", name)
+	}
+	t.Run("as it is drawn", func(t *testing.T) { skydiveCopies(t, name) })
+	// a small model reads one of the name's letters wrong; the request has
+	// the name nowhere but in its picture
+	last := "a"
+	if strings.HasSuffix(name, "a}}") {
+		last = "b"
+	}
+	t.Run("a letter wrong", func(t *testing.T) { skydiveCopies(t, name[:len(name)-3]+last+"}}") })
+}
+
+// skydiveCopies has the model type name for the secret its picture covers.
+func skydiveCopies(t *testing.T, name string) {
+	t.Cleanup(imgmask.SetEngine(skydiveReader{}))
+	s, eye := skydiveEyed(t, func(n int, body string) ([]string, int, string) {
+		if n > 1 {
+			return []string{skydiveDone}, 0, ""
+		}
+		b, _ := json.Marshal(map[string]any{"name": "act", "arguments": map[string]any{"actions": []any{map[string]any{"do": "type", "text": name}}}})
+		return []string{string(b)}, 0, ""
+	})
+	if err := settings.Save(settings.Settings{Redact: true, Skydive: true}); err != nil {
+		t.Fatal(err)
+	}
+	var shot bytes.Buffer
+	if err := jpeg.Encode(&shot, image.NewGray(image.Rect(0, 0, 1280, 720)), nil); err != nil {
+		t.Fatal(err)
+	}
+	c, offer := skydiveAsksModel(t, "plan/m1", true)
+	// nowhere in the words sent, so what is put back is the picture's own
+	offer = strings.Replace(offer, skydiveSecret, "please", 1)
+	if strings.Contains(offer, skydiveSecret) {
+		t.Fatal("the secret is in the words too")
+	}
+	m := skydiveMacs(t, c, skydivePost(s, offer, nil))
+	data := shot.Bytes()
+	m.shows.Store(&data)
+	skydiveTypes(t, m, "copy the key into the form")
+	skydiveGets(t, m.did, skydiveSecret)
+	skydiveGets(t, m.said, "It is open.")
+	first := eye.all()[0]
+	if strings.Contains(first, base64.StdEncoding.EncodeToString(data)) {
+		t.Error("the picture went as it was taken")
+	}
+	if !strings.Contains(first, "double braces") {
+		t.Error("the model isn't told what a covered text's name is for")
+	}
+}
+
+// Turned on while a session goes on, masking holds for its next step, and
+// the session's own notes, which had the words as they were typed, are let
+// go of.
+func TestSkydiveByModelMaskedMeanwhile(t *testing.T) {
+	was := skydiveLook
+	skydiveLook = 10 * time.Millisecond
+	t.Cleanup(func() { skydiveLook = was })
+	s, eye := skydiveEyed(t, func(int, string) ([]string, int, string) { return []string{skydiveDone}, 0, "" })
+	c, offer := skydiveAsksModel(t, "plan/m1", true)
+	m := skydiveMacs(t, c, skydivePost(s, offer, nil))
+	skydiveTypes(t, m, "type my key "+skydiveSecret+" please")
+	skydiveGets(t, m.said, "It is open.")
+	noted := func() string {
+		for _, c := range s.Recent() {
+			if c.told != nil {
+				text, _ := c.told.Text()
+				return text
+			}
+		}
+		t.Fatal("no call of the session's")
+		return ""
+	}
+	if text := noted(); !strings.Contains(text, skydiveSecret) {
+		t.Fatalf("noted: %q", text)
+	}
+	skydiveMasking(t, true)
+	for end := time.Now().Add(20 * time.Second); noted() != "" && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	n := len(eye.all())
+	skydiveTypes(t, m, "and "+skydiveSecret+" again")
+	skydiveGets(t, m.said, "It is open.")
+	if text := noted(); text != "" {
+		t.Errorf("noted: %q", text)
+	}
+	all := eye.all()
+	if len(all) == n {
+		t.Fatal("the model wasn't asked")
+	}
+	for _, a := range all[n:] {
+		if strings.Contains(a, skydiveSecret) {
+			t.Errorf("a step had the secret: %.3000s", a)
 		}
 	}
 }

@@ -128,7 +128,15 @@ func ParseCommand(raw json.RawMessage) (Command, error) {
 	}
 	switch c.Kind() {
 	case "release", "hold":
-		if c.Character != "" || c.Key != "" && c.Button != "" {
+		// a character's key can be held as one with a name can: ChatGPT's
+		// model holds 1, W or A by "character"
+		n := 0
+		for _, s := range []string{c.Key, c.Character, c.Button} {
+			if s != "" {
+				n++
+			}
+		}
+		if n > 1 {
 			return c, &CommandError{Code: "ambiguous_key_change"}
 		}
 	case "press", "key":
@@ -167,7 +175,9 @@ type Update struct {
 	ID string
 	// Seen is when the picture the model acted on was captured, zero when
 	// it had none.
-	Seen    time.Time
+	Seen time.Time
+	// Got is when it came.
+	Got     time.Time
 	Command Command
 	// Err is why the command can't be done as it was sent.
 	Err error
@@ -186,11 +196,14 @@ type Event struct {
 	Code     string // of an error
 	Message  string
 	Label    string // of computer.label.updated
+	Text     string // of what was heard
 	SafetyID string // of computer.safety.*
 	Outcome  string // of computer.safety.finished
 	Why      string // of computer.safety.finished: the check's own words
 	Reason   string // of session.closed
 	Session  string // of session.created
+	// Seen is when the picture of computer.inspect.started was taken.
+	Seen time.Time
 }
 
 // ParseEvent reads an event from the data channel. Every kind the engine
@@ -210,6 +223,7 @@ func ParseEvent(raw []byte) (Event, error) {
 		Message json.RawMessage `json:"message"`
 		Label   json.RawMessage `json:"label"`
 		Text    json.RawMessage `json:"text"`
+		NTP     float64         `json:"input_video_capture_ntp_ms"`
 		CheckID string          `json:"check_id"`
 		Outcome json.RawMessage `json:"outcome"`
 		Explain json.RawMessage `json:"explanation"`
@@ -250,10 +264,16 @@ func ParseEvent(raw []byte) (Event, error) {
 			}
 		}
 		e.Code, e.Message = str(body.Code), str(body.Message)
+	case "computer.inspect.started":
+		e.Seen = FromNTP(v.NTP)
 	case "computer.label.updated":
 		if e.Label = str(v.Label); e.Label == "" {
 			e.Label = str(v.Text)
 		}
+	case turn.HeardEvent:
+		e.Text = str(v.Text)
+	case turn.UnheardEvent:
+		e.Message = str(v.Message)
 	case "computer.safety.finished":
 		if e.Outcome = str(v.Outcome); e.Outcome == "" {
 			e.Outcome = str(v.Status)
@@ -297,24 +317,66 @@ func newID() string {
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
+// Why a command that could have been done wasn't: the user stepped in, called
+// it off when asked, or the screen isn't any more what it was decided by.
+const (
+	byUser   = "user_input"
+	byReview = "review_cancelled"
+	tooOld   = "stale_context"
+	noDetail = "no_more_detail"
+)
+
 // Result is what came of one command.
 type Result struct {
-	ID     string  `json:"command_id"`
-	Status string  `json:"status"`
-	At     float64 `json:"timestamp"`
-	Code   string  `json:"code,omitempty"`
+	ID     string `json:"command_id"`
+	Status string `json:"status"`
+	// At is when it was done, in seconds of the clock the pictures tell
+	// their moments by, and there for one that was.
+	At   float64 `json:"timestamp,omitempty"`
+	Code string  `json:"code,omitempty"`
 }
 
-// ResultOf is the result of command id, finished at t with err.
-func ResultOf(id string, t time.Time, err error) Result {
-	r := Result{ID: id, Status: "succeeded", At: unixMS(t)}
-	if err != nil {
-		r.Status, r.Code = "failed", "execution_failed"
-		if ce, ok := err.(*CommandError); ok && ce.Code != "" {
-			r.Code = ce.Code
-		}
+// ResultOf is the result of command id, over with err when the computer had
+// been awake for at. The model goes on differently after one that couldn't be
+// done than after one the user came before.
+func ResultOf(id string, at time.Duration, err error) Result {
+	if err == nil {
+		return Result{ID: id, Status: "succeeded", At: at.Seconds()}
+	}
+	r := Result{ID: id, Status: "failed", Code: "execution_failed"}
+	if ce, ok := err.(*CommandError); ok && ce.Code != "" {
+		r.Code = ce.Code
+	}
+	switch r.Code {
+	case byUser, byReview:
+		r.Status = "interrupted"
+	case tooOld, noDetail:
+		r.Status = "skipped"
 	}
 	return r
+}
+
+// userScopes are what the user may be at, by UserKind: a click may change
+// anything.
+var userScopes = [...]string{UserMoved: "pointer", UserClicked: "all", UserTyped: "keyboard"}
+
+// atHand is since when the user has been at something without a break, and
+// when they last were, in time awake.
+type atHand struct{ since, last time.Duration }
+
+// NackEvent tells the model that the user is using the computer. at has what
+// they are at by UserKind, zero for nothing.
+func NackEvent(at [len(userScopes)]atHand, held []string) []byte {
+	var lines []string
+	for k, h := range at {
+		if h.last > 0 {
+			lines = append(lines, fmt.Sprintf("NACK user-input scope=%s since=%.6f latest=%.6f", userScopes[k], h.since.Seconds(), h.last.Seconds()))
+		}
+	}
+	if held == nil {
+		held = []string{}
+	}
+	return event("computer.input.nack", map[string]any{"nack": strings.Join(lines, "\n"), "held_modifiers": held})
 }
 
 // ResultsEvent tells the model what came of its commands and which
@@ -366,6 +428,8 @@ type Offer struct {
 	Hotkeys []string
 	Keys    []string
 	SDP     string
+	// Inspect says that the screen can be shown closer.
+	Inspect bool
 }
 
 // Body is the signalling request's.
@@ -382,7 +446,7 @@ func (o Offer) Body() []byte {
 	}
 	computer := map[string]any{
 		"platform":           "macos",
-		"reasoning_effort":   "low",
+		"reasoning_effort":   "xhigh", // as its own app asks
 		"command_extensions": []string{"hangup"},
 		"drawing":            map[string]any{"supported": list(o.Drawing)},
 		"previews":           []string{},
@@ -393,6 +457,9 @@ func (o Offer) Body() []byte {
 	// own client doesn't tell it
 	if turn.ByStills(model) {
 		computer[turn.StillsKey] = map[string]any{"types": []string{turn.StillType}}
+	}
+	if o.Inspect {
+		computer["inspect"] = true
 	}
 	session := map[string]any{"type": "skydive", "model": model, "computer": computer}
 	if c := CutText(strings.TrimSpace(o.Context), MaxContext); c != "" {

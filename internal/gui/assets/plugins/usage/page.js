@@ -272,7 +272,35 @@ function usageReading(p, box) {
 // the allowances' whole read (loadQuotas, app.js)
 function quotaReading(p) {
   const b = $("#subscriptionUsage");
-  if (b) usageReading(p, b);
+  if (b) usageReading(p.asked ? quotasIn(p) : p, b);
+}
+// The accounts are read one after another (X-Magpie-Reading, asked again by
+// loadQuotas): a read the reader asked for is over once they are all in.
+async function quotasIn(p) {
+  await p;
+  while (quotasReading) await (quotasLoading || new Promise((r) => setTimeout(r, 100)));
+}
+const quotasAll = () => quotasIn(loadQuotas("all"));
+
+// Each account's allowance in a provider's editor (app.js) loads on its own
+// and fills the rows in, those not in use after the others: drawn as they
+// come, and not held for the loading bird, which has the bars left.
+const loginUsage = {}; // agent → { at, data: { user: quota }, loading }
+function loginUsageOf(agent) {
+  const u = (loginUsage[agent] ||= {});
+  if (!u.loading && !(Date.now() - (u.at || 0) < 60000)) {
+    u.loading = (async () => {
+      // one dropped on the way (signed out, signed in anew) is asked no more
+      for (let n = 0, more = true; more && n < 20 && loginUsage[agent] === u; n++) {
+        more = false;
+        try { u.data = await api("login/usage?agent=" + agent, undefined, (h) => more = h.get("X-Magpie-Reading")) || {}; } catch { u.data ||= {}; }
+        if (more) { redrawAccounts(agent); await new Promise((r) => setTimeout(r, 1500)); }
+      }
+      u.at = Date.now(); u.loading = null;
+      redrawAccounts(agent);
+    })();
+  }
+  return u.data;
 }
 
 // the period picker, in the page's head, for the Overview and Requests;
@@ -516,6 +544,13 @@ function noCallsIn(p) {
   return { today: "No calls today.", "last:24h": "No calls in the last 24 hours.", "7d": "No calls in the last 7 days.", "30d": "No calls in the last 30 days.", all: "No calls yet." }[p] || "No calls yet.";
 }
 
+// logUnread is what the page says while magpie can't read its log to the
+// end (another program holds the file, #11204): calls may be missing, not
+// that there were none.
+function logUnread(file) {
+  return t("Couldn't read {file}, so calls may be missing here. magpie keeps trying.", { file });
+}
+
 // openRangeMenu is the app's own menu for picking days (#1492): a few
 // spans a click away, and a month to pick the first day on, then the last.
 // Days after today can't be picked. choose gets the two days, in order.
@@ -724,6 +759,11 @@ function costHead(c, note, title, models) {
   }
   cost.append(s);
   cost.title = title;
+}
+// costUnread: the figure of calls that couldn't be read is not known, not $0
+function costUnread(file) {
+  costHead("—", "", logUnread(file));
+  $("#usageCost span").remove();
 }
 // a request magpie sent a provider by itself to test it (SourceProbe)
 const probeWhy = () => t("magpie sent this itself to test the provider (Test, Detect APIs or a model list), not for an agent. It is not counted in any total.");
@@ -1337,7 +1377,8 @@ function renderUsage() {
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
   renderPeriod();
-  costHead(fmtCost(u), u.unpriced ? unpricedCalls(u.unpriced) : "", unpricedCallsWhy(u.unpriced), (u.models || []).filter((g) => g.unpriced && (g.asked || g.model)).map((g) => ({ model: g.asked || g.model, n: usageTokens(g) })));
+  if (!u.calls && u.unread) costUnread(u.unread);
+  else costHead(fmtCost(u), u.unpriced ? unpricedCalls(u.unpriced) : "", unpricedCallsWhy(u.unpriced), (u.models || []).filter((g) => g.unpriced && (g.asked || g.model)).map((g) => ({ model: g.asked || g.model, n: usageTokens(g) })));
 
   const stats = $("#stats");
   stats.replaceChildren();
@@ -1360,8 +1401,8 @@ function renderUsage() {
     const why = usageVia === "all"
       ? t("Calls through magpie and agents' own session files are counted here.")
       : t("Calls through magpie are counted here. Agents' own calls are under Requests › not through magpie.");
-    stats.append(el("div", "none", t(none, { n: periodHours(period) }) + " " + why));
-    readsNote(stats);
+    stats.append(el("div", "none", u.unread ? logUnread(u.unread) : t(none, { n: periodHours(period) }) + " " + why));
+    if (!u.unread) readsNote(stats);
     $("#usageNote").textContent = "";
     $("#usageClear").hidden = true;
     $("#usageRecap").hidden = true;
@@ -1526,7 +1567,7 @@ function renderUsage() {
       if (again) return;
       openRowMenu(b, [
         ...(countable(g.id) ? [{ name: "Count as an agent…", icon: COUNT_AS, run: () => pickCountAs(b, g) }] : []),
-        ...counted.map((c) => ({ name: t("Count {client} on its own", { client: c }), icon: OUT, run: () => countClientAs(c, "") })),
+        ...counted.map((c) => ({ name: t("Count {client} on its own", { client: c }), icon: COUNT_BACK, run: () => countClientAs(c, "") })),
         { name: "Hide from this list", icon: EYE_OFF, sep: countable(g.id) || counted.length > 0, run: () => hideUsageAgent(g.id, true) },
         ...(hidden.length ? [{ name: t("Show {n} Hidden", { n: hidden.length }), literal: true, icon: EYE, sep: true, run: (e) => openHidden(e, "usageAgentsHid", () => { usageHidOpen = true; renderUsage(); }) }] : []),
       ]);
@@ -1622,7 +1663,7 @@ function renderUsage() {
   list("usageAccounts", usageSorted(u.accounts || [], "accounts"));
   list("usageKeys", usageSorted(u.callerKeys || [], "keys"));
   usageLineUp();
-  $("#usageNote").textContent = t(usageVia === "all"
+  $("#usageNote").textContent = (u.unread ? logUnread(u.unread) + " " : "") + t(usageVia === "all"
     ? "Counted from gateway usage reports and agents' own session files · {path}"
     : "Counted from the providers' own usage reports on every call through the gateway · {path}", { path: u.path });
   const clear = $("#usageClear");
@@ -1825,6 +1866,8 @@ function unpricedPick(b, models) {
 // client as an agent: one magpie doesn't know, not magpie's own (#1839)
 // nor the calls that named no client.
 const COUNT_AS = "M3 3v3.5A3.5 3.5 0 0 0 6.5 10H13M10 7l3 3-3 3";
+// the same arrow turned back: a client counted as itself again
+const COUNT_BACK = "M13 13V9.5A3.5 3.5 0 0 0 9.5 6H3M6 9 3 6l3-3";
 function countable(id) {
   return !!id && id !== "other" && !/^magpie/i.test(id) && !(state.clients || []).some((a) => a.id === id);
 }
@@ -2024,7 +2067,7 @@ function spendRow(sub) {
   const g = sub.spend, cost = fmtCost(g, sub.provider), tokens = usageTokens(g);
   const b = el("div", "quota-balance quota-spend");
   b.title = t("Calls through magpie in this period: the provider tells no balance magpie can read");
-  b.append(el("span", "", t(cost ? "Cost" : "Requests")), el("b", "", cost || fmtN(g.calls)));
+  b.append(el("span", "", t(cost ? "Cost" : "Requests")), el("b", "", cost || (!g.calls && usage?.unread ? "—" : fmtN(g.calls))));
   const line = [cost && spendCalls(g), tokens && t("{n} tokens", { n: fmtN(tokens) })].filter(Boolean);
   if (line.length) b.append(el("div", "quota-read", line.join(" · ")));
   return b;
@@ -3373,7 +3416,7 @@ const LED_WHY = {
 function ledContentBox(c) {
   const box = el("div", "cx");
   if (!c.found) {
-    const agents = new Intl.ListFormat(intlLang(), { type: "conjunction" }).format(c.readers || []);
+    const agents = listNames(c.readers || []);
     box.append(el("p", "cx-none", t(LED_WHY[c.why] || LED_WHY.read, { agents })));
     // its whole conversations are read, on the Sessions page
     if (c.why === "agent" && c.sessions) box.append(el("p", "cx-none", t("This agent's conversations are on the Sessions page")));
@@ -4773,7 +4816,9 @@ function renderLedger() {
   renderPeriod();
   renderArchive();
 
-  costHead(fmtCost(l, l.provider), l.unpriced ? unpricedCalls(l.unpriced) : "", unpricedCallsWhy(l.unpriced));
+  const unknown = !l.total && l.unread; // none read, not none made (#11204)
+  if (unknown) costUnread(l.unread);
+  else costHead(fmtCost(l, l.provider), l.unpriced ? unpricedCalls(l.unpriced) : "", unpricedCallsWhy(l.unpriced));
 
   // the filters: choices seen in the period, and failures alone
   sessPick($("#ledPurpose"), "All purposes", ledPurpose, purposeOptions(l.purposes || [], ledPurpose), "Purpose", (v) => { ledPurpose = v; ledOwn("purpose"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
@@ -4814,7 +4859,8 @@ function renderLedger() {
   // each count short, and exact in the line's tooltip
   const sum = [], exact = [];
   const say = (k, n) => { sum.push(t(k, { n: fmtN(n || 0) })); exact.push(t(k, { n: ledNum(n) })); };
-  say(l.total === 1 ? "{n} request" : "{n} requests", l.total);
+  if (unknown) sum.push(t("{n} requests", { n: "—" }));
+  else say(l.total === 1 ? "{n} request" : "{n} requests", l.total);
   if (l.total) {
     say("{n} in", l.input); say("{n} out", l.output); say("{n} cache write", l.cache_write); say("{n} cache read", l.cache_read);
     if (l.errors) say("{n} failed", l.errors);
@@ -4829,7 +4875,7 @@ function renderLedger() {
     jump.onclick = () => window.openUsageRoute({ id: big.route, time: big.at, model: big.model });
     $("#ledSum").append(" · ", jump);
   }
-  $("#ledSum").title = sum.join() == exact.join() ? "" : exact.join(" · ");
+  $("#ledSum").title = unknown || sum.join() == exact.join() ? "" : exact.join(" · ");
   // the two sources and their total, in the same block of cells as the totals
   // above them: what magpie carried, what it only read about in the agents'
   // own session files, and the two together. Each is a filter: picking one
@@ -4907,8 +4953,8 @@ function renderLedger() {
     wrap.classList.add("none");
     const filtered = ledPurpose || ledDay || ledRoute || ledAgent || ledProvider || ledAccount || ledComputer || ledCallerKey || ledModel || ledVia || ledFailed || ledRetried || ledQuery.trim();
     const none = noCallsIn(period);
-    wrap.replaceChildren(el("div", "led-none", filtered ? t("No requests match these filters.") : t(none, { n: periodHours(period) })));
-    if (!filtered) readsNote(wrap.firstChild);
+    wrap.replaceChildren(el("div", "led-none", l.unread ? logUnread(l.unread) : filtered ? t("No requests match these filters.") : t(none, { n: periodHours(period) })));
+    if (!filtered && !l.unread) readsNote(wrap.firstChild);
     ledFit();
     ledHScroll();
     pager.hidden = true;
@@ -5162,7 +5208,7 @@ function renderLedger() {
     next.onclick = () => { ledOffset = l.offset + LED_PAGE; loadLedger().catch((e) => status(e.message, "err")); };
     pager.append(prev, el("span", "", t("{a}–{b} of {n}", { a: ledNum(l.offset + 1), b: ledNum(l.offset + l.rows.length), n: ledNum(l.total) })), next);
   }
-  $("#ledNote").textContent = t("Each request's tokens as its provider reported them; the cost estimated using effective model prices, including custom prices. Export CSV saves every page.");
+  $("#ledNote").textContent = (l.unread ? logUnread(l.unread) + " " : "") + t("Each request's tokens as its provider reported them; the cost estimated using effective model prices, including custom prices. Export CSV saves every page.");
 }
 
 {
@@ -5269,6 +5315,41 @@ function sessCtxLine(s, shown) {
   return box;
 }
 
+// sessWorkLines adds what a session did to its details (cheez_ai on X): how
+// many requests it made, and its tool calls by tool, the most called first.
+// Asked of the server when the details are drawn, and again once the session
+// went on; what was answered before is drawn at once. A line with nothing
+// to say isn't shown: a session only the gateway saw has no tools, and
+// some agents' files don't say each request.
+const sessWorks = new Map(); // agent/id -> { at, w, wait }
+const SESS_TOOLS = 8; // named in the line; every one is in its title
+function sessWorkLines(d, s) {
+  const row = (label) => {
+    const l = el("div", "sess-line sess-work");
+    l.append(el("span", "k", label), el("span", "v"));
+    l.hidden = true;
+    d.append(l);
+    return (text, title) => { l.hidden = !text; l.lastChild.textContent = text; l.lastChild.title = title; };
+  };
+  const requests = row(t("Requests")), tools = row(t("Tool calls"));
+  const draw = (w) => {
+    requests(w.requests ? ledNum(w.requests) : "", "");
+    const all = (w.tools || []).map((x) => x.name + " " + ledNum(x.calls));
+    const more = all.length > SESS_TOOLS + 1 ? all.length - SESS_TOOLS : 0;
+    const named = more ? [...all.slice(0, SESS_TOOLS), t("+{n} more", { n: more })] : all;
+    tools(all.length ? ledNum(w.tool_calls) + " · " + named.join(", ") : "", more ? all.join(", ") : "");
+  };
+  const k = s.agent + "/" + s.id, via = (s.via || []).reduce((n, v) => n + v.calls, 0), at = s.last + "|" + via;
+  let got = sessWorks.get(k);
+  if (got?.w) draw(got.w);
+  if (got?.at !== at) {
+    const ask = got = { at, w: got?.w, wait: null };
+    ask.wait = api("sessions/work?" + new URLSearchParams({ agent: s.agent, id: s.id, via })).then((w) => { ask.w = w; }, () => { ask.at = ""; });
+    sessWorks.set(k, ask);
+  }
+  got.wait.then(() => { if (got.w) draw(got.w); });
+}
+
 // sessUsageDetail adds to a session's details what it spent by model, and
 // what the gateway sent its calls to, at what reasoning; line(label, value)
 // adds a line of the details
@@ -5290,6 +5371,7 @@ function sessUsageDetail(d, s, line) {
     d.append(m);
   }
   (s.via || []).forEach((v, i) => line(i ? "" : t("Routed"), viaText(v) + " · " + t("{n} tokens", { n: fmtN(v.tokens) }) + (v.credited ? " · " + ledCredits(v).textContent : "")));
+  sessWorkLines(d, s);
   // how full its context was, request by request
   if (s.via?.length && window.ctxSpark) {
     const l = el("div", "sess-line sess-ctx");
@@ -6944,7 +7026,7 @@ function refreshUsage(now = false) {
         // the reader asking reads the allowances afresh, a Claude account's by
         // running Claude Code's own /usage (the backend runs it at most once in 30s)
         let q = null;
-        if (want) { quotasAsked = performance.now(); q = loadQuotas("all"); }
+        if (want) { quotasAsked = performance.now(); q = quotasAll(); }
         else if (usage && performance.now() - quotasAsked > 60e3) { quotasAsked = performance.now(); loadQuotas(); }
         if (usage) {
           const p = period, v = usageVia, k = usageKey(), read = ++usageRead;
@@ -7410,6 +7492,130 @@ function quotaGapBands(g, lines, x0, x1, W, H, now, live, h) {
   for (const gp of gaps) gp.why = quotaGapWhy(gp, misses);
   g.prepend(...gaps.map((gp) => sv("rect", { x: ((gp.from - x0) / (x1 - x0)) * W, width: Math.max(0.5, ((gp.to - gp.from) / (x1 - x0)) * W), y: 0, height: H, class: "qc-gap" })));
   return gaps;
+}
+
+// A cycle that is over, picked in a card's curve (quotaCyclePicks): its
+// meters and its lines, all from what history kept. Only this page picks
+// one, so it lives here and not in app.js, which calls it as it draws.
+
+// lineLength: how long a recorded window runs, 0 when its readings don't say
+const lineLength = (l) => Math.max(...l.points.map((p) => p.reset != null && p.start != null ? p.reset - p.start : 0));
+// The longest recorded window owns the cycle picker (usually a week).
+// Shorter windows still draw, with their own reset breaks, in that range.
+function quotaPastCycles(lines, now) {
+  const longest = lines.reduce((a, b) => lineLength(b) > lineLength(a) ? b : a);
+  return { line: longest, cycles: quotaRecordedCycles(longest).filter((c, i, all) => i < all.length - 1 || c.end <= now).reverse() };
+}
+function quotaCycleHoldsOf(sub, picked) {
+  if (!sub.user || sub.from) return { windows: [], pending: false };
+  const key = usageAcctKey(sub) + "\0" + picked.id + "\0" + picked.end;
+  if (!quotaCycleHolds.has(key)) {
+    const entry = { windows: [], pending: true };
+    quotaCycleHolds.set(key, entry);
+    const args = new URLSearchParams({ provider: sub.provider, user: sub.user || "", from: new Date(picked.start).toISOString(), to: new Date(picked.end).toISOString() });
+    api("usage/quotas/history/holds?" + args).then((cards) => {
+      if (quotaCycleHolds.get(key) !== entry || !Array.isArray(cards)) return;
+      entry.windows = cards.flatMap((q) => q.windows || []);
+    }).catch(() => {}).finally(() => {
+      if (quotaCycleHolds.get(key) !== entry) return;
+      entry.pending = false;
+      if (quotaCyclePicks.get(usageAcctKey(sub)) === picked.id && quotaRange === "cycle") renderQuotas();
+    });
+  }
+  return quotaCycleHolds.get(key);
+}
+// lineName: the name history keeps a window's readings under, its pool's
+// with its own; a pool's row is named "Gemini · 5 hours" already
+// (poolWindows), its own name kept as window: looked for as "Gemini ·
+// Gemini · 5 hours", it said no reading in a cycle the curve drew
+// (tmr11235 on X)
+const lineName = (w) => w.pool ? w.pool + " · " + (w.window ?? w.name) : w.name;
+// spanless: a name without its words for a length: "Weekly" and "7 days" are
+// one window named two ways, "7 days · Opus" another
+const spanless = (name) => name.toLowerCase().replace(/\b\d+[ -]*(h|hr|hour|d|day|w|wk|week|month)s?\b|\b(hour|dai|week|month)ly\b|\b(hour|day|week|month|limit)\b/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+// quotaWindowsThen: the windows of a picked cycle, as the card would have
+// listed them then. Today's plan doesn't decide it: ChatGPT gone from Plus
+// to Pro lost its 5 hours from every cycle before, though their readings
+// are kept (Norethcy on X). So a recorded window the account no longer has
+// is listed in the cycles it was read in, in its place by length, and one
+// it has only since is left out of those before its first reading. A row
+// the user hid stays hidden, and a window the vendor only named anew is one
+// row, under its new name.
+function quotaWindowsThen(sub, lines, picked) {
+  const card = quotas?.find((q) => q.windows && q.provider === sub.provider && q.user === sub.user && q.from === sub.from) || sub;
+  const hid = hiddenRows(), pools = card.windows.filter(isPool).map((w) => w.pool);
+  const all = lines.map((l) => ({ ...l }));
+  // on the account's card and not in sub: hidden, or its models are off
+  for (const l of quotaLines(card)) if (!all.some((x) => x.name === l.name)) all.push({ ...l, away: true });
+  for (const h of quotaHistOf(sub)?.lines || []) {
+    if (!h.points?.length || all.some((x) => x.name === h.name)) continue;
+    const group = /^(.+) · \d+ \w+$/.exec(h.name)?.[1];
+    const pool = pools.find((p) => h.name.startsWith(p + " · ")) || (pools.length && group) || "";
+    const w = { name: pool ? h.name.slice(pool.length + 3) : h.name, pool };
+    all.push({ name: h.name, label: pool ? pool + " · " + winName(w) : winName(w), window: w, points: quotaPoints(h), gone: true,
+      away: [h.name, pool || group].some((g) => hid.has(windowHideKey(sub, g))) || card.windows.some((x) => x.modelsOff && lineName(x) === h.name) });
+  }
+  // the old name's readings end before the new one's begin
+  const byStart = [...all].sort((a, b) => a.points[0].at - b.points[0].at);
+  for (const l of byStart) {
+    const len = lineLength(l);
+    const old = byStart.find((o) => o !== l && o.gone && !o.renamed && len && o.points.at(-1).at < l.points[0].at
+      && Math.abs(lineLength(o) - len) < len / 10 && spanless(o.name) === spanless(l.name));
+    if (old) { old.renamed = true; l.before = [...(old.before || []), ...old.points]; }
+  }
+  const was = all.filter((l) => !l.renamed && !l.away && (l.before || l.points)[0].at < picked.end && (!l.gone || l.points.at(-1).at >= picked.start));
+  const lineFor = (w) => was.find((l) => !w.family && l.name === lineName(w));
+  const windows = sub.windows.filter((w) => lineFor(w) || !lines.some((l) => !w.family && l.name === lineName(w)));
+  for (const l of was) {
+    if (!l.gone) continue;
+    // without a limit today, it has its row still
+    const now = windows.findIndex((w) => !w.family && lineName(w) === l.name);
+    if (now >= 0) { windows[now] = l.window; continue; }
+    const beside = (w) => !w.family && (w.pool || "") === l.window.pool;
+    let i = windows.findIndex((w) => beside(w) && lineFor(w) && lineLength(lineFor(w)) > lineLength(l));
+    if (i < 0) i = windows.findLastIndex(beside) + 1 || windows.length;
+    windows.splice(i, 0, l.window);
+  }
+  return { windows, lines: [...new Set(windows.map(lineFor))].filter(Boolean) };
+}
+// One selection drives both the meters and the curve. A snapshot contains
+// only the fields history actually kept, never today's counts or holds.
+function quotaHistoryView(sub, lines = quotaLines(sub), now = Date.now()) {
+  if (quotaRange !== "cycle" || sub.error || !lines.length) return null;
+  const past = quotaPastCycles(lines, now);
+  const picked = past.cycles.find((c) => c.id === quotaCyclePicks.get(usageAcctKey(sub)));
+  if (!picked) return null;
+  const then = quotaWindowsThen(sub, lines, picked);
+  const shown = then.lines.map((l) => {
+    const owner = l.name === past.line.name, inside = (p) => p.at >= picked.start && p.at < picked.end;
+    const points = [...(l.before || []).filter(inside), ...(owner ? picked.points : l.points.filter(inside))];
+    const last = points.at(-1);
+    return { ...l, points, cycle: owner ? { start: picked.start, reset: picked.end } : last ? { start: last.start ?? points[0].at, reset: last.reset } : {} };
+  });
+  return { picked, shown, windows: then.windows };
+}
+function quotaHistoryCard(sub, { picked, shown, windows: then }) {
+  const estimates = quotaCycleHoldsOf(sub, picked);
+  const windows = familyWindows(then).map((w) => {
+    const line = shown.find((l) => l.name === lineName(w)), last = line?.points.at(-1);
+    const base = { name: w.name, pool: w.pool, historyMissing: !last };
+    if (!last) return base;
+    // the server reckons a past whole for an account's own windows only,
+    // and none for a window it no longer has
+    const est = w.pool || w.family ? null : estimates.windows.find((x) => x.name === w.name);
+    return { ...base, used: 100 - last.left, recordedAt: last.at,
+      ...(line.gone ? {} : { holds: est?.holds, holdsWhy: est?.holdsWhy, holdsPending: estimates.pending }),
+      resetsAt: new Date(Math.min(last.reset ?? picked.end, picked.end)).toISOString() };
+  });
+  const at = Math.max(...windows.filter((w) => !w.historyMissing).map((w) => w.recordedAt));
+  return { ...sub, windows, history: true, asOf: null, readAt: Number.isFinite(at) ? new Date(at).toISOString() : null };
+}
+function quotaCycleLength(c) {
+  let minutes = Math.max(1, Math.round((c.end - c.start) / 60e3));
+  const days = Math.floor(minutes / 1440); minutes %= 1440;
+  const hours = Math.floor(minutes / 60); minutes %= 60;
+  return [[days, "day"], [hours, "hour"], [minutes, "minute"]].filter(([n]) => n).map(([n, unit]) =>
+    new Intl.NumberFormat(intlLang(), { style: "unit", unit, unitDisplay: "short" }).format(n)).join(" ");
 }
 
 // curveHover: a curve's readings nearest the pointer, each line's with its

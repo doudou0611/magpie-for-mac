@@ -80,11 +80,10 @@ window.skydivePage = (() => {
   }
 
   // the first two are needed for anything; the microphone is asked for the
-  // first time the user talks, so only a no is shown here, and nothing for a
-  // model that can't hear
+  // first time the user talks, so only a no is shown here
   const missing = () => {
     const g = now?.view?.grants;
-    return g ? [0, 1, 2].filter((i) => i < 2 ? g[i] !== 1 : g[i] === 0 && !now.prefs?.by) : [];
+    return g ? [0, 1, 2].filter((i) => i < 2 ? g[i] !== 1 : g[i] === 0) : [];
   };
   // look asks the engine for the displays and what macOS allows, again and
   // again only while something is missing
@@ -111,6 +110,20 @@ window.skydivePage = (() => {
       b.dataset.at = "need" + i;
       list.append(ui.row(says[i], "", b));
     }
+    return list;
+  }
+
+  // magpie itself still may see the screen or type, from when the engine was
+  // magpie; said once the engine has its own permissions
+  const stale = () => !!now?.old && (!now.on || !!now.view?.grants && !missing().some((i) => i < 2));
+  function gives() {
+    const list = el("div", "list prefs sky-old");
+    const b = ui.button(t("Take it back"), () => {
+      b.disabled = true;
+      ask("giveback").catch((e) => { b.disabled = false; statusTErr(e); });
+    });
+    b.dataset.at = "giveback";
+    list.append(ui.row(t("magpie still has the old permission"), t("Skydive has its own now. With the old one, agents that magpie starts can also see the screen and type."), b));
     return list;
   }
 
@@ -176,7 +189,7 @@ window.skydivePage = (() => {
       onPick: (v) => set({ by: v }),
     });
     m.dataset.at = "by";
-    list.append(ui.row(t("Model"), p.by ? t("It works step by step, and can't hear you") : "", m));
+    list.append(ui.row(t("Model"), p.by ? t("It works step by step. What you say goes to your speech-to-text model first") : "", m));
     if (!p.by) list.append(pick(t("Model speed"), t("The fastest one needs ChatGPT Pro 500"),
       [["default", t("Default")], ["fastest", t("Fastest")]], p.model || "default", (v) => set({ model: v === "default" ? "" : v }, true)));
     list.append(pick(t("Action speed"), t("How quickly it moves the mouse and types"),
@@ -196,7 +209,7 @@ window.skydivePage = (() => {
     const all = now.view?.displays || [];
     if (all.length > 1 || p.display) {
       const name = (d, i) => d.name || t("Display {n}", { n: i + 1 });
-      const opts = [{ v: 0, name: t("The main display") }, ...all.map((d, i) => ({ v: d.id, name: name(d, i) }))];
+      const opts = [{ v: 0, name: t("All displays") }, ...all.map((d, i) => ({ v: d.id, name: name(d, i) }))];
       // one chosen before and unplugged now is still what is chosen
       if (p.display && !all.some((d) => d.id === p.display)) opts.push({ v: p.display, name: t("A display that isn't connected") });
       const m = ui.menu(opts, p.display || 0, "", (v) => set({ display: v }));
@@ -242,9 +255,31 @@ window.skydivePage = (() => {
     const see = t("Let it see Skydive's window");
     const sees = ui.toggle(!!p.seeComposer, see, (v) => set({ seeComposer: v }, true));
     sees.dataset.at = "see";
+
+    const past = t("Remember earlier sessions"), keeps = el("div", "val");
+    if (now.kept) {
+      const forget = ui.button(t("Forget"), async () => {
+        if (await confirmAction(t("Forget earlier sessions?"), t("What every model remembers of them is deleted from this Mac, for good."), t("Forget")))
+          call("/api/skydive/forget", {}).then(take, statusTErr);
+      });
+      forget.dataset.at = "forget";
+      keeps.append(forget);
+    }
+    const recalls = ui.toggle(!p.noMemory && !now.wordsOff, past, (v) => set({ noMemory: !v }, true));
+    recalls.disabled = !!now.wordsOff;
+    recalls.dataset.at = "past";
+    keeps.append(recalls);
+    const save = ui.button(t("Save"), async () => {
+      save.disabled = true;
+      try { status(t("Saved to {path}", await call("/api/skydive/diagnostics", {})), "ok", 4000); } catch (e) { statusTErr(e); }
+      save.disabled = false;
+    });
+    save.dataset.at = "diagnostics";
     body.append(told,
       ui.row(t("Where it saves files"), t("Unless you name another folder"), where),
-      ui.row(see, t("Off, the window is left out of the picture"), sees));
+      ui.row(see, t("Off, the window is left out of the picture"), sees),
+      ui.row(past, now.wordsOff ? t("Off, as Show request content is off in Settings") : t("What you asked and what it did, kept on this Mac for 30 days"), keeps),
+      ui.row(t("Diagnostic file"), t("Each step and when it was taken, without pictures, words or names"), save));
     return fold;
   }
 
@@ -265,7 +300,7 @@ window.skydivePage = (() => {
     return list;
   }
 
-  const shows = () => JSON.stringify([now.on, now.shortcut, now.shortcutTaken, now.prefs, now.byName, now.readsPictures, models.length, now.view?.displays, now.accounts, missing(), [...tried], rec]);
+  const shows = () => JSON.stringify([now.on, now.shortcut, now.shortcutTaken, now.prefs, now.byName, now.readsPictures, now.kept, now.wordsOff, models.length, now.view?.displays, now.accounts, missing(), [...tried], rec, now.own, stale()]);
   function draw(again) {
     const box = $("#skyPage");
     if (!box || !now) return;
@@ -285,13 +320,16 @@ window.skydivePage = (() => {
     if (now.on) {
       if (missing().length) {
         parts.push(title(t("macOS has to allow this first")), lacks(),
-          el("p", "usage-note", t("macOS gives this to magpie, so what magpie starts, such as agents, can do it too.")));
+          el("p", "usage-note", now.own ? t("System Settings lists it as \"magpie Skydive\".")
+            : t("macOS gives this to magpie, so what magpie starts, such as agents, can do it too.")));
       }
+      if (stale()) parts.push(gives());
       parts.push(title(t("How it works for you")), choices(), seldom());
     }
+    if (!now.on && stale()) parts.push(gives());
     parts.push(el("p", "usage-note", !now.prefs?.by ? t("With masking on, what you type is masked. The screen and your voice aren't.")
-      : now.readsPictures ? t("With masking on, private text is masked in what you type and in the pictures of the screen.")
-        : t("With masking on, what you type is masked. The pictures of the screen aren't.")));
+      : now.readsPictures ? t("With masking on, private text is masked in what you type and in the pictures of the screen. Your voice isn't.")
+        : t("With masking on, what you type is masked. The pictures of the screen and your voice aren't.")));
     box.replaceChildren(...parts);
     if (had != null) [...box.querySelectorAll("[data-at], [data-seg]")].find((x) => (x.dataset.at || x.dataset.seg) === had)?.focus({ preventScroll: true });
   }

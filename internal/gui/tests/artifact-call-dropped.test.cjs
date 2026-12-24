@@ -2,7 +2,8 @@
 // hangs up or the network drops, the call goes on in typed turns: what was typed
 // and not answered yet is asked there, each once and in order, until one fails.
 // A viewer who hangs up is asked for nothing more. The microphone is let go in
-// all three.
+// all three. A call that can't hear the viewer says why, whichever of the
+// microphone and the voice it lacks.
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -10,6 +11,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { overSockets } = require("./artifact-streams.cjs");
 
 const artDir = path.resolve(__dirname, "../../artifact");
 const read = (f) => fs.readFileSync(path.join(artDir, f), "utf8");
@@ -22,6 +24,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     let turns = [], heard = [], voice = null; // voice: the call's open socket
     let calls = 0, ended = [], posts = [];
     let refuse = null, held = null; // what a turn is refused with, and waits for
+    let noDial = false; // the voice isn't opened
+    let micRate; // what the model listens at, when the gateway says
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, "http://127.0.0.1");
       const send = (code, type, body, more) => { res.writeHead(code, { "Content-Type": type, "Access-Control-Allow-Origin": "*", ...more }); res.end(body); };
@@ -38,7 +42,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
               window.told = true;
               c.onReply((e) => window.log.push("reply " + e.text));
               c.onReplyText((e) => e.delta && window.log.push("saying " + e.text));
-              c.onSwitch((e) => window.log.push("switch " + e.mode));
+              c.onSwitch((e) => { window.log.push("switch " + e.mode); window.switched = [e.code, e.message]; });
               c.onError((e) => window.log.push("error " + e.code + " " + e.message));
             }
             await c.start({ prompt: "p" });
@@ -55,7 +59,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const b = raw ? JSON.parse(raw) : {};
         posts.push([url.pathname, b]);
         if (url.pathname === api + "/call") {
-          if (b.op === "start") return json({ callId: "c" + ++calls, mode: "realtime", wsPath: api + "/call/ws" });
+          if (b.op === "start") return json({ callId: "c" + ++calls, mode: "realtime", wsPath: api + "/call/ws", micRate });
           if (b.op === "end") ended.push(b.callId);
           if (b.op !== "turn") return json({ ended: true });
           turns.push([b.note ? "note" : "type", b.text, !!b.frameBase64]);
@@ -69,6 +73,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
     // the voice side: it hears what the shell sends, and the test says the rest
     server.on("upgrade", (req, sock) => {
+      if (!req.url.startsWith(api + "/call/ws")) return; // the events' (overSockets)
+      if (noDial) return sock.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
       const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
       sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
       sock.on("error", () => {});
@@ -89,6 +95,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         }
       });
     });
+    overSockets(server);
     const base = await new Promise((r) => server.listen(0, "127.0.0.1", () => r("http://127.0.0.1:" + server.address().port)));
     t.after(() => { server.closeAllConnections(); server.close(); });
     const browser = await launch(engine);
@@ -103,13 +110,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.addInitScript(() => {
       try { localStorage.setItem("magpie.artifact.call.call", "granted"); } catch {} // the page's frame has none
       window.mics = [];
+      const later = window.setTimeout; // the line stays while the test reads it
+      window.setTimeout = (fn, ms, ...more) => later(fn, ms === 12000 ? 600000 : ms, ...more);
       // on the prototype: WebKit hands out a new wrapper of mediaDevices
       const md = window.MediaDevices ? MediaDevices.prototype : {};
       if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { value: md });
-      md.getUserMedia = () => new Promise((res) => {
+      const ask = () => new Promise((res, rej) => {
         const stream = new AudioContext().createMediaStreamDestination().stream;
-        window.mics.push({ give: () => res(stream), track: stream.getAudioTracks()[0] });
+        window.mics.push({ give: () => res(stream), refuse: (name) => rej(new DOMException("no mic", name)), track: stream.getAudioTracks()[0] });
       });
+      Object.defineProperty(md, "getUserMedia", { get: () => (window.noMic ? undefined : ask) });
     });
     await page.goto(base + "/a/call/");
     await page.waitForFunction(() => document.querySelector("#page").getAttribute("src"));
@@ -140,6 +150,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await until("asked " + JSON.stringify(want), () => turns.length >= want.length);
       assert.deepEqual(turns.map((x) => x[1]), want);
     };
+    const reads = (sel, want) => page.waitForFunction(([s, w]) => (document.querySelector(s)?.textContent ?? "") === w, [sel, want]).catch(async () => assert.equal(await page.evaluate((s) => document.querySelector(s)?.textContent ?? "", sel), want));
+    const deaf = async (why) => { await reads(".call-why", "Can't hear you: " + why); await reads(".call-bar .what", "Can't hear you"); };
     const micOff = () => page.waitForFunction(() => window.mics.at(-1).track.readyState === "ended");
     const hold = () => { held = {}; held.p = new Promise((r) => (held.go = r)); return held; };
 
@@ -288,6 +300,128 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await page.evaluate(() => window.mics.at(-1).track.readyState), "live");
       await call("end");
       await micOff();
+    });
+
+    await t.test("a microphone that doesn't open says why, and the voice goes on", async () => {
+      for (const [name, code, why] of [["NotAllowedError", "not_granted", "the microphone isn't allowed"], ["NotFoundError", "upstream_error", "no microphone was found"], ["NotReadableError", "upstream_error", "the microphone didn't open"]]) {
+        await open(false);
+        await reads(".call-why", "");
+        await page.evaluate((n) => window.mics.at(-1).refuse(n), name);
+        await log(`error ${code} ${why}: no mic`);
+        await deaf(why);
+        await type("one");
+        voice.say({ type: "reply", text: "spoken" });
+        voice.say({ type: "state", state: "listening" });
+        await log(`error ${code} ${why}: no mic`, "reply spoken");
+        await deaf(why);
+        await call("end");
+        await reads(".call-why", "");
+      }
+
+      await open(true); // unplugged
+      await page.waitForFunction(() => window.mics.at(-1).track.onended);
+      await page.evaluate(() => window.mics.at(-1).track.dispatchEvent(new Event("ended")));
+      await log("error upstream_error the microphone stopped");
+      await deaf("the microphone stopped");
+      await micOff();
+      await call("end");
+
+      await page.evaluate(() => { window.noMic = true; });
+      await frame.evaluate(() => { window.log = []; return window.go(); });
+      await log("error unavailable this browser can't use a microphone");
+      await deaf("this browser can't use a microphone");
+      await call("end");
+      await page.evaluate(() => { window.noMic = false; });
+    });
+
+    await t.test("the microphone is sent at the rate the model listens at", async () => {
+      await open(false);
+      await page.locator(".call-bar .what").click(); // sound runs once the page is touched
+      await call("end");
+      const from = await page.evaluate(() => new AudioContext().sampleRate);
+      for (micRate of [16000, undefined]) {
+        await open(true);
+        await until("heard sound", () => heard.some((m) => m.type === "audio"));
+        const n = Buffer.from(heard.find((m) => m.type === "audio").data, "base64").length / 2;
+        const want = [2048, 4096].map((k) => Math.floor(k / (from / (micRate || 24000)))); // a worklet's, a script's
+        assert.ok(want.includes(n), `at ${micRate}: ${n} samples a piece, not ${want}`);
+        await call("end");
+      }
+    });
+
+    await t.test("Unmute tries the microphone again, and the call hears once it opens", async () => {
+      const unmute = async () => {
+        await reads(".call-bar button", "Unmute");
+        const n = await page.evaluate(() => window.mics.length);
+        await page.locator(".call-bar button").first().click();
+        await page.waitForFunction((n) => window.mics.length === n + 1, n);
+      };
+      await open(false);
+      await page.evaluate(() => window.mics.at(-1).refuse("NotReadableError"));
+      await deaf("the microphone didn't open");
+      await page.evaluate(() => document.querySelector(".call-why").remove()); // it has gone by itself
+      await unmute();
+      await page.evaluate(() => window.mics.at(-1).refuse("NotReadableError"));
+      await deaf("the microphone didn't open"); // told again
+      await unmute();
+      await page.evaluate(() => window.mics.at(-1).give());
+      await reads(".call-bar .what", "Voice call");
+      await reads(".call-why", "");
+      await reads(".call-bar button", "Mute");
+      voice.hangUp();
+      await deaf("the voice connection ended");
+      await micOff();
+      await call("end");
+    });
+
+    await t.test("a voice that isn't there says why", async () => {
+      const switched = async (...want) => assert.deepEqual(await frame.evaluate(() => window.switched), want);
+      await open(false);
+      voice.hangUp();
+      await log("switch pipeline");
+      await switched("upstream_error", "the voice connection ended");
+      await deaf("the voice connection ended");
+      await page.evaluate(() => window.mics.at(-1).refuse("NotAllowedError")); // asked for nothing by now
+      await call("type", "later");
+      await log("switch pipeline", "reply typed: later");
+      await deaf("the voice connection ended");
+      await call("end");
+
+      await open(true); // its last word is why
+      voice.say({ type: "error", code: "rate_limited", message: "out of it" });
+      voice.hangUp();
+      await log("error rate_limited out of it", "switch pipeline");
+      await switched("rate_limited", "out of it");
+      await deaf("out of it");
+      await call("end");
+
+      await open(true); // what it got over isn't
+      voice.say({ type: "error", code: "upstream_error", message: "a hiccup" });
+      voice.say({ type: "reply", text: "spoken" });
+      await log("error upstream_error a hiccup", "reply spoken");
+      await reads(".call-why", "");
+      voice.hangUp();
+      await deaf("the voice connection ended");
+      await call("end");
+
+      await open(true); // an answer that failed, on a call that goes on
+      voice.say({ type: "error", code: "upstream_error", message: "no answer", unanswered: true });
+      await log("error upstream_error no answer");
+      await reads(".call-why", "no answer");
+      await reads(".call-bar .what", "Voice call");
+      await call("end");
+
+      noDial = true;
+      turns = [];
+      await frame.evaluate(() => { window.log = []; return window.go(); });
+      await log("switch pipeline");
+      await switched("upstream_error", "the voice model didn't connect");
+      await deaf("the voice model didn't connect");
+      await call("type", "one");
+      await log("switch pipeline", "reply typed: one");
+      await asked("one");
+      await call("end");
+      noDial = false;
     });
 
     await t.test("it is asked as any typed turn is, with the viewer's token", async () => {

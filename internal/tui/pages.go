@@ -609,6 +609,7 @@ func refetchCmd(id string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		before, had := p.ListedIDs()
+		ctx, keys := provider.CountKeysRead(ctx)
 		ms, dropped, err := p.Refetch(ctx)
 		if h := provider.RemoteReachHint(*p, err); h != "" {
 			// a Remote magpie not connected to: what to check there
@@ -623,6 +624,10 @@ func refetchCmd(id string) tea.Cmd {
 			if c := listChangeNote(q.ListChangeSince(before, had)); c != "" {
 				text += " · " + c
 			}
+		}
+		if keys.Unread > 0 {
+			// the others' lists are what was read (#9997)
+			text += " · " + trf("%d of %d keys not read", keys.Unread, keys.Keys)
 		}
 		if len(dropped) > 0 {
 			text += " · " + trf("gone from its list, so no longer picked: %s", strings.Join(dropped, ", "))
@@ -1259,7 +1264,9 @@ var readQuotas = func(asked bool) ([]provider.SubscriptionQuota, bool) {
 		provider.AskClaudeUsage() // the page opened, or r pressed
 		ctx = provider.Asked(ctx)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	// the page is up, and asks again while a read is under way
+	provider.UsageSeen()
+	ctx, cancel := context.WithTimeout(provider.InParts(ctx), 12*time.Second)
 	defer cancel()
 	// a WorkBuddy (China) account's line says how its daily check-in went,
 	// as its card in the app does
@@ -1667,8 +1674,14 @@ func (m model) updateUsage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	default:
 		return m, nil
 	}
-	m.sum, m.direct = usage.Summaries(m.period)
+	m.reloadUsage()
 	return m, nil
+}
+
+// reloadUsage reads the period's calls again.
+func (m *model) reloadUsage() {
+	m.sum, m.direct = usage.Summaries(m.period)
+	m.unread = usage.LogUnread()
 }
 
 func fmtTokens(n int) string {
@@ -1823,6 +1836,13 @@ func (m model) viewUsage() string {
 		b.WriteString("\n")
 	}
 	d := m.direct
+	if m.unread != nil {
+		// calls may be missing, not none made (#11204)
+		b.WriteString(pad + "  " + sBad.Render("! "+trf("couldn't read %s, so calls may be missing here", m.unread.Where())) + "\n\n")
+	}
+	if s.Calls == 0 && d.Calls == 0 && m.unread != nil {
+		return strings.TrimRight(b.String(), "\n")
+	}
 	if s.Calls == 0 && d.Calls == 0 {
 		b.WriteString(pad + "  " + sMuted.Render(tr("no calls in this time · route an agent through magpie and its usage shows up here")))
 		return b.String()
@@ -1835,10 +1855,10 @@ func (m model) viewUsage() string {
 	if s.Calls > 0 && d.Calls > 0 {
 		room = max(2, room/2)
 	}
-	if s.Calls == 0 {
-		b.WriteString(pad + "  " + sMuted.Render(tr("no calls through magpie in this time")) + "\n\n")
-	} else {
+	if s.Calls > 0 {
 		m.usageBlock(&b, s, room, names)
+	} else if m.unread == nil {
+		b.WriteString(pad + "  " + sMuted.Render(tr("no calls through magpie in this time")) + "\n\n")
 	}
 	// the calls the agents made on their own, as the app's Requests tab
 	// counts them beside the gateway's (Kumo31 on Discord)

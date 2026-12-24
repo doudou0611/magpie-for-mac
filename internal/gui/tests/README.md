@@ -119,6 +119,17 @@ on Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to see it
 fail (red at 3.0px beside the sidebar), `BROWSER`, `LANGS` and `WIDTHS`
 narrow a run.
 
+`group-off-fold.test.cjs` checks that the user's routing groups switched off
+fold under one line, "Switched off" with how many, after their ones on and
+before the found ones (zoomq on X, #11386: a dozen of 40 stood among the
+ones in use). Folded at first and then as left; a filter, Select and an open
+editor hold it open; the finder and a request's group open it (a found
+group's line too), not kept. A group switched keeps its place until the page
+is left, one alone folds, and with none on there is no line. Folding and
+switching post no order, and a move posts every group's saved one. In six
+languages on Chromium and WebKit, to 420px; `MAGPIE_ASSETS`, `BROWSER` and
+`LANGS` as below.
+
 `group-switch-stays.test.cjs` checks that a routing group's switch leaves
 the page where it was (Jiabubu on Discord: the group went to the ones off
 further down and the page followed it). Scrolled to a group among 26, its
@@ -537,6 +548,16 @@ after asking, with no click opening the row twice. None says so, and a
 find field shows from 8. Every language, both engines, a window at 1000
 and 560 and a browser at 420, with no sideways scroll and the API faked.
 
+`artifact-many-open.test.cjs` opens fourteen artifact pages in one browser,
+two for each stream an artifact has, against a real HTTP/1.1 server (#9043):
+all load and hear what changes with none of the browser's six connections
+to a host held, a stream lost and back brings what came meanwhile, and with
+no WebSocket through an EventSource tells it all. Both engines.
+
+`artifact-streams.cjs` is for a test with a fake magpie of its own: with
+`overSockets(server)` the server-sent events its handler writes go out over
+the WebSockets the pages ask for first.
+
 `artifact-runtime.test.cjs` checks the page runtime (internal/artifact/runtime.js)
 as a page written for claude.ai's meets it: window.claude before the page's
 scripts, db and user resolved and the rest null, a bad path a TypeError at
@@ -711,6 +732,13 @@ tag and not the browser's. Chromium and WebKit, at 1100px and 390px.
 `TestDatesFollowGUILanguage` (Go, run in CI) fails on any formatting call in
 the assets given no locale, `[]` or `undefined`.
 
+`list-names.test.cjs` checks `listNames` (i18n.js), which joins every list of
+names in a sentence: Chinese's 和 takes a space beside Latin letters, digits
+and their signs and none beside Chinese, and the other languages' lists are
+as `Intl.ListFormat` makes them. Chromium and WebKit.
+`TestNamesJoinedInOnePlace` (Go, run in CI) fails on an `Intl.ListFormat`
+anywhere else in the assets.
+
 `codex-scope.test.cjs` checks Codex's "applies to" on the window's opened,
 connected Codex row (wendy94ji1 on X): the row, its picker and the status
 line say All of Codex and codex -p magpie only in the page's language, the
@@ -746,10 +774,31 @@ at 440px, in English, Chinese, Japanese and German on Chromium and WebKit.
 node --test internal/gui/tests/agent-unreachable.test.cjs
 ```
 
+`model-unserved.test.cjs` checks an agent on a model magpie can't serve any
+more: its line names the model and says to pick another, with no Reconnect,
+the tray's pill says the same in a dialog, and a refused pick is said in the
+window's language. An entry gone from the agent's file only keeps its
+Reconnect. Set `SHOTS` to a folder to keep screenshots. The window at 980 and
+420px and the tray panel, in every language, on Chromium and WebKit.
+
+```sh
+node --test internal/gui/tests/model-unserved.test.cjs
+```
+
 `agent-layout.test.cjs` keeps the main window's agent names readable at 520,
 560 and 600 CSS pixels, while the model and effort controls stay inside their
 rows. At 601, the default 660 and 960 pixels, controls remain aligned beside
 the names. English and Chinese, Chromium and WebKit.
+
+`agent-omp-old.test.cjs` checks omp's row when an older omp on the same
+computer keeps Max or native compaction off magpie's models (TomXPRIME on
+#11351 and #11363): the row names what is off and that omp's version, as
+"another omp" when it isn't the one whose version the row shows, its tip
+which omp it is and how it comes back, and it says nothing when nothing is
+off. In every language at 980px, and whole from 700px down to 360px, clear of
+the row's other controls, as a phone has no tip. Chromium and WebKit;
+`BROWSER` narrows a run, and `ARTIFACT_DIR` keeps screenshots in English,
+Chinese and German, light and dark.
 
 `signin-callback.test.cjs` checks a sign-in's pasted callback (the field a
 sign-in with pasteCallback shows) in a narrow Chinese
@@ -1703,6 +1752,14 @@ Chromium's CPU):
 node --test internal/gui/tests/segs-glide.test.cjs
 ```
 
+`thumb-reduced-motion.test.cjs` clicks the header's tabs, a switch in
+Settings, the tray panel's tabs and the icon rail of the model picker, with
+motion allowed, reduced by the system and reduced in Settings. Reduced, no
+movement starts on the pill and it is under the pick at every frame;
+allowed, it glides once, for as long and on the curve it had. Chromium and
+WebKit, six languages, 900 or 440px and the panel's 420px. `MAGPIE_ASSETS`
+selects older assets to see it fail.
+
 `update-check.test.cjs` checks the version row: the button stays, dimmed,
 through a check, a second click asks nothing, and the answer puts it back.
 A read still out cannot draw "checking" over that answer. A row drawn again
@@ -2100,8 +2157,25 @@ listings asks whether to translate them with the model the route names, the
 descriptions stay as written and nothing is saved until an answer; Translate
 saves `translateOK` and the descriptions are translated, Keep as written saves
 Off and nothing is. In English nothing is asked. Nothing runs over; in Chromium
-and WebKit at 1100 and 420 wide, in every language. `MAGPIE_ASSETS` points it
-at another assets folder, to see it red on the old code.
+and WebKit at 1100 and 420 wide, in every language. Off picked in Settings
+shows what was translated as written at once, an answer on its way included,
+and Automatic translates it, also when the page was opened under Off (zh).
+`MAGPIE_ASSETS` points it at another assets folder, to see it red on the old
+code.
+
+`skill-abouts.test.cjs` (GoldenLoaf12h on X) opens the Library's skills with
+the market's translation already answered yes: a question of their own is over
+the list, the descriptions stay as written and one request went; the yes saves
+`translateSkills` alone and the rows are translated, the original in each
+row's tooltip, the filter finding a skill by either, the skill's page with
+Show original. What was sent is the descriptions and nothing else. A no is
+kept, an answer that can't be saved and settings that can't be read leave the
+originals, 200 skills are 11 requests behind the drawn list and a failure is
+one, a project's card is translated too, and Settings' Translation row says
+which it is and changes it. When they would go to another provider the
+question comes back naming it and what was translated stays; an answer is
+saved for its provider alone. In Chromium and WebKit at 980 and 420 wide, in
+every language. `MAGPIE_ASSETS` points it at another assets folder.
 
 `usage-ledger-chart.test.cjs` opens the Requests tab on what its requests add
 up to: a strip of four totals (tokens, requests, cost, the cache hit rate),
@@ -2593,6 +2667,20 @@ GLM Coding Plan or another provider in the group) is on its own line in English 
 another 405 gets none, and picking the request leaves the page where it is.
 Chromium and WebKit, API faked.
 
+`conversation-held.test.cjs` opens the Grok account and the xAI key that
+refused conversations (IAn2018cs on X): the row says how many and after
+when to retry, xAI's words, that every other conversation goes on, and Try
+now, clear of the line, lifts them by its key. Chromium and WebKit, six
+languages, at 980 and 420 px, light and dark, API faked. `ARTIFACT_DIR`
+keeps the pictures.
+
+`routing-xai-refused.test.cjs` opens a request two Grok accounts refused
+(IAn2018cs on X). The account xAI refused three times in a row says how long
+it rests, the one xAI suspended says it is disabled, with magpie's hint on
+its own line in the page's language, and the account left out for refusing
+the conversation says so. Chromium and WebKit, six languages, at 1100 and
+420 px, API faked.
+
 `routing-shape.test.cjs` opens a group request whose first member answered
 422 because its API couldn't read the request (#350: SuperGrok and Codex's
 additional_tools item) and whose next member answered: the Routing page says
@@ -2627,6 +2715,25 @@ works as follows, in English and Chinese:
   The row then reads "S3 sync" with the bucket and server.
 - Edit opens the form with S3 picked, marked "S3 · on", and the fields as
   saved. The secret field is empty, with "saved" as its placeholder.
+
+`sync-user-agent.test.cjs` checks the User-Agent of S3 and WebDAV sync, for
+a server that takes a key only from the app it was made for (zxg1350480 on
+X, #11241). It is under Advanced, folded while there is none, and an empty
+one posts no field. A server's refusal and a value with a control character
+are said in the page's language, the sentences read from
+`internal/davsync/useragent.go`. One typed is posted, shown with Advanced
+open when the form is opened again, and posted empty when taken away. Each
+kind has its own, the other kinds none, and a pasted setup fills it in. All
+six languages at 390, 420 and 980px, Chromium and WebKit, nothing wider than
+the window or cut off. The API is faked.
+
+`sync-rows-narrow.test.cjs` checks the rows of Settings › Sync in a phone-wide
+window: a row's words keep 180px, its title is read whole, and its buttons and
+choices are inside the row, under the words where both don't fit (German's "Jetzt
+synchronisieren" and "Bearbeiten" cut the title at 390px); at 980px they are
+beside them. Sync refused, with a restore to undo, following the server, and
+off, in all six languages at 360, 390, 420 and 980px, Chromium and WebKit. The
+API is faked.
 
 `github-sync.test.cjs` checks that Settings offers GitHub beside WebDAV and
 S3 in English, Chinese, Traditional Chinese, Japanese and German at 900px and 440px. It verifies
@@ -3801,6 +3908,14 @@ cover missing windows, historical end and sampling dates, Used/Left,
 restoring live values on 2 days/current cycle, and hiding live account
 controls while inspecting history.
 
+A past cycle lists the windows recorded in it, whatever the plan has today
+(Norethcy on X): a 5-hour window gone with Plus is back, first, in the cycles
+it was read in, also for a remote card and a pool's window; one the account
+has only since isn't in the cycles before; a window named anew is one row
+with the readings of both names; a window without a limit since keeps its
+one row; what the user hid stays away; and a window gone has no estimate.
+The current cycle, 2 days, 7 days and the tray stay with today's windows.
+
 
 `quota-curve.test.cjs` also checks that a completed cycle loads its own
 5-hour and weekly whole-window estimates from
@@ -3863,13 +3978,30 @@ comes onto it, and comes to rest after (no `.nav-play`, no part moved, a
 part shown only in play hidden, a drawn line whole); moving about inside a
 row plays it once, coming back plays it again; Agents is a bot, not a
 prompt. With the system's reduced motion, and with Settings' Reduce motion
-turned on before the motion loads and after, nothing plays. Every language,
+turned on before the motion loads and after, nothing plays. At rest the
+Library is a book closed along its spine, its pages turning from there, the
+< > of Artifacts are open and keep off the window's frame as they part, and
+a Sessions bubble's left edge runs into its tail in one line, wherever each
+is drawn (the sidebar, Usage's Sessions row, the Library's part bars;
+kolapapa2021 on X). Every language,
 Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to see it fail,
 `BROWSER` and `LANGS` narrow a run.
 
 ```sh
 node --test internal/gui/tests/nav-motion.test.cjs
 ```
+
+## A link out opens something
+
+A box with an arrow leaving its upper right corner says "opens somewhere
+else". m0eaki on X took the button that keeps a skill out of the skill
+router for a link to the skill's page, as it was drawn that way.
+`linkglyph.cjs` tells that drawing by its shape, however its path is
+written. `skill-router.test.cjs` holds the button to another drawing, a
+different one on than off, `group-share.test.cjs` a routing group's Share…,
+and `usage-count-client.test.cjs` Usage's Count … on its own. A new control
+that opens nothing asks `linkglyph.cjs` too. `MAGPIE_ASSETS` selects older
+assets to see each fail.
 
 ## Boxes read in one step
 
@@ -3898,6 +4030,43 @@ hasn't.
 
 ```sh
 node --test internal/gui/tests/nav-timeout.test.cjs
+```
+
+## A read asked as the page goes isn't a page error
+
+From when a page's next document is asked for (a reload, a `goto`, a link)
+until it comes, WebKit refuses each read the page still asks for and calls it
+a page error, "… due to access control checks.", even when the page catches
+it. A test with a plain `page.on("pageerror", …)` went red the first time a
+busy machine left a read to ask then, some 40 files one at a time (#9680).
+
+So `require("playwright")` in this folder loads `playwright.cjs`: this
+folder's `package.json` has that name, and Node looks there before
+`NODE_PATH`. It is the Playwright installed, except that a WebKit page
+doesn't report those reads (`page-going.cjs`). A test file needs nothing for
+it, run alone or with the rest. A read that fails on a page that stays is
+still a page error, whatever its words. For another file of the installed
+Playwright's, ask `require("./playwright.cjs").installed("playwright/…")`.
+
+`page-going.test.cjs` checks which errors are left out, with no browser, and
+`page-going-browser.test.cjs` asks Chromium and WebKit.
+
+```sh
+node --test internal/gui/tests/page-going.test.cjs internal/gui/tests/page-going-browser.test.cjs
+```
+
+## A page error no one listens for
+
+A test that forgot its `page.on("pageerror", …)` stayed green while its page
+threw. In Chromium and WebKit, `playwright.cjs` now throws an error no one
+listens for from the test's own process (`page-unheard.cjs`), and Node's
+runner fails the running test with it. A test that listens, on the page or for
+its context's `weberror`, judges its errors itself. The blank page a context's
+init scripts run on before the test gets its page is left out: localStorage
+refuses them there.
+
+```sh
+node --test internal/gui/tests/page-unheard.test.cjs
 ```
 
 ## Logos that show on both grounds
@@ -4262,3 +4431,14 @@ and 420px; `BROWSER` narrows a run:
 ```sh
 node --test internal/gui/tests/provider-replay-thinking.test.cjs
 ```
+
+# A plugin's ban risk before it is added
+
+`teleagent-risk.test.cjs` checks that a plugin whose vendor bans accounts
+says so before it is installed (qtwaiter on X: his TeleAgent account was
+banned, and nothing had said it could be). Discover's card, the week's
+ranks and the plugin's page carry the "Ban risk" mark, with magpie's words
+for the two TeleAgent plugins and the package's own for one that declares
+a risk; one that declares none has no mark. The Add sheet's tile and the
+first sign-in say the same words. Every language, 980 and 420 wide, both
+engines; `MAGPIE_ASSETS`, `BROWSER`, `LANGS` and `ARTIFACT_DIR` as above.

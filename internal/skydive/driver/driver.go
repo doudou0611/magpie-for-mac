@@ -26,10 +26,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/skydive/memory"
 	"github.com/yetone/magpie/internal/skydive/turn"
 )
 
@@ -77,6 +79,12 @@ type Options struct {
 	Tell func([]byte) error
 	// Note, when set, is told of each step.
 	Note func(Step)
+	// Memory, when set, is what the model was asked in earlier sessions,
+	// which it is told, and where what it is asked now is kept.
+	Memory *memory.Tasks
+	// Keeps, when set, says whether a task that is over now may be added
+	// to it.
+	Keeps func() bool
 }
 
 // Step is how one step went, and how long each part of it took: the screen
@@ -130,9 +138,9 @@ type Driver struct {
 	wake   chan struct{}
 
 	mu      sync.Mutex
-	texts   []string // the user's, not yet read: no more than the history keeps
-	unread  int      // their bytes
-	halt    bool     // they said to stop
+	texts   []line // the user's, not yet read: no more than the history keeps
+	unread  int    // their bytes
+	halt    bool   // they said to stop
 	turning context.CancelCauseFunc
 	join    turn.Joiner
 	asked   string // the picture waited for
@@ -143,20 +151,26 @@ type Driver struct {
 
 	// run's own
 	log   []line
+	past  []memory.Task // earlier sessions'
+	asks  []string      // the user's words for the task being done
 	shown []byte
 	batch int
 }
 
 // line is one of the history's: the user's words, or what was done.
 type line struct {
-	user bool
-	text string
+	user  bool
+	aloud bool // said, and written down by a transcriber
+	text  string
 }
 
 // New starts a session's driver. It is over with ctx, or Close.
 func New(ctx context.Context, o Options) *Driver {
 	d := &Driver{o: o, over: make(chan struct{}), wake: make(chan struct{}, 1), still: make(chan *turn.Still, 1), heard: make(chan struct{}, 1)}
 	d.ctx, d.cancel = context.WithCancel(ctx)
+	if o.Memory != nil {
+		d.past = o.Memory.Last(time.Now())
+	}
 	go d.run()
 	return d
 }
@@ -175,6 +189,7 @@ func (d *Driver) Hear(msg []byte) {
 	var v struct {
 		Type    string `json:"type"`
 		Text    string `json:"text"`
+		Source  string `json:"source"`
 		Results []struct {
 			ID     string `json:"command_id"`
 			Status string `json:"status"`
@@ -195,10 +210,10 @@ func (d *Driver) Hear(msg []byte) {
 		if text == turn.StopText {
 			d.texts, d.unread, d.halt = nil, 0, true
 		} else {
-			d.texts, d.halt = append(d.texts, text), false
+			d.texts, d.halt = append(d.texts, line{user: true, aloud: v.Source == turn.Spoken, text: text}), false
 			d.unread += len(text)
 			for len(d.texts) > 1 && d.unread > words {
-				d.unread -= len(d.texts[0])
+				d.unread -= len(d.texts[0].text)
 				d.texts = d.texts[1:]
 			}
 		}
@@ -254,16 +269,23 @@ func (d *Driver) run() {
 // there is anything to do.
 func (d *Driver) read(first bool) bool {
 	defer d.trim() // here, as the model may not be asked for a long while
+	stopped := false
+	defer func() {
+		if stopped { // written down with nothing locked: Hear never waits
+			d.keep("", "the user stopped it")
+		}
+	}()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.halt {
-		d.halt = false
+		d.halt, stopped = false, true
 		d.log = append(d.log, line{user: true, text: turn.StopText})
 		return false
 	}
 	some := len(d.texts) > 0
 	for _, t := range d.texts {
-		d.log = append(d.log, line{user: true, text: t})
+		d.log = append(d.log, t)
+		d.asks = append(d.asks, t.text)
 	}
 	d.texts, d.unread = nil, 0
 	return some || !first
@@ -279,10 +301,15 @@ func (d *Driver) said() bool {
 // task does what the user asked, until it is done, they stop it, or it
 // can't go on.
 func (d *Driver) task() {
+	defer func() {
+		if d.ctx.Err() != nil {
+			d.keep("", "the session ended first")
+		}
+	}()
 	blank := 0
 	for n := 1; d.read(n == 1); n++ {
 		if n > steps {
-			d.finish(fmt.Sprintf("I've taken %d steps and am not done. Shall I go on?", steps))
+			d.finish("", fmt.Sprintf("I've taken %d steps and am not done. Shall I go on?", steps))
 			return
 		}
 		step := Step{N: n}
@@ -329,7 +356,7 @@ func (d *Driver) task() {
 			return
 		}
 		if done && !d.said() {
-			d.finish(say)
+			d.finish("", say)
 			return
 		}
 	}
@@ -346,15 +373,34 @@ func (d *Driver) note(s Step) {
 func (d *Driver) fail(s Step, err error) {
 	s.Err = err
 	d.note(s)
-	d.finish(err.Error())
+	d.finish("it failed: "+err.Error(), err.Error())
 }
 
-// finish ends the task with say, the model's last words to the user.
-func (d *Driver) finish(say string) {
+// finish ends the task with say, the model's last words to the user. why
+// is why it wasn't done, "" when it was.
+func (d *Driver) finish(why, say string) {
+	if why == "" {
+		d.keep(say, "")
+	} else {
+		d.keep("", why)
+	}
 	if say != "" {
 		d.log = append(d.log, line{text: "You said: " + cut(say, shortest)})
 	}
 	_ = d.o.Tell(turn.Finished(newID(), say))
+}
+
+// keep has the task that is over be told of in later sessions. It is the
+// user's words that make it one.
+func (d *Driver) keep(said, why string) {
+	asked := strings.Join(d.asks, "\n")
+	d.asks = nil
+	if asked == "" || d.o.Memory == nil || d.o.Keeps != nil && !d.o.Keeps() {
+		return
+	}
+	if err := d.o.Memory.Add(memory.Task{At: time.Now(), Asked: asked, Said: said, Ended: why}); err != nil {
+		log.Printf("skydive: a task isn't kept for the next session: %v", err)
+	}
 }
 
 // errPaused: the user holds the session, so there is no picture.
@@ -425,7 +471,7 @@ func (d *Driver) think(s *turn.Still) (Reply, error) {
 	same := d.shown != nil && bytes.Equal(d.shown, s.Data)
 	d.shown = s.Data
 	r, err := d.o.Model(ctx, d.ask(s, same))
-	r.Text = strings.TrimSpace(r.Text)
+	r.Text, r.Calls = turn.Plain(r.Text), unfold(r.Calls)
 	return r, err
 }
 
@@ -456,7 +502,7 @@ func (d *Driver) act(s *turn.Still, r Reply, step *Step) (say string, done bool)
 				Say string `json:"say"`
 			}
 			_ = json.Unmarshal(c.Args, &a)
-			if a.Say = strings.TrimSpace(a.Say); a.Say == "" {
+			if a.Say = turn.Plain(a.Say); a.Say == "" {
 				a.Say = r.Text
 			}
 			return a.Say, true
@@ -486,8 +532,12 @@ func (d *Driver) act(s *turn.Still, r Reply, step *Step) (say string, done bool)
 // reason is why a command wasn't done, by the client's code for it.
 func reason(code string) string {
 	switch code {
+	case "user_input":
+		return "the user is using the computer"
+	case "stale_context":
+		return "the screen has changed since the picture you saw"
 	case "execution_failed":
-		return "the user was using the computer, or the point is outside the picture"
+		return "the point is outside the picture, the key is held down already, or the computer couldn't do it"
 	case "unsupported_key", "unsupported_hotkey":
 		return "there is no such key"
 	}

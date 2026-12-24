@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,8 +22,9 @@ import (
 
 // A run is told the caller's words as text in its first message, in a later
 // one and in one queued beside tool results: in -p by its settings where
-// its Claude Code keeps to them, else by the words. The interactive mode
-// never has the rule, which would refuse the images it pastes.
+// its Claude Code keeps to them, else by the words, and one that begins with
+// a slash after a space. The interactive mode never has the rule, which would
+// refuse the images it pastes, nor the space.
 func TestClaudeRunToldTextOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a shell script stands in for Claude Code")
@@ -84,13 +86,16 @@ done
 				}
 			}
 			msg := func(role, text string) any { return map[string]any{"role": role, "content": text} }
-			first := "first @" + there + " with @types/node, @\"text\", a@b.example and @agent-Plan"
-			later := "later @" + there + ", @agent-Plan and @Component()"
+			first := "/first @" + there + " with @types/node, @\"text\", a@b.example and @agent-Plan"
+			later := "/later @" + there + ", @agent-Plan and @Component()"
 			ask(msg("user", first))
 			ask(msg("user", first), msg("assistant", "pong"), msg("user", later))
 
 			want := func(s string) string {
 				s = strings.ReplaceAll(s, "@agent-", "@ agent-")
+				if !c.tui {
+					s = " " + s
+				}
 				if c.rule {
 					return s
 				}
@@ -106,13 +111,16 @@ done
 			}
 			for i, w := range []string{want(first), want(later)} {
 				b, _ := json.Marshal(w)
-				if !strings.Contains(lines[i], strings.Trim(string(b), `"`)) {
+				if !strings.Contains(lines[i], `"text":`+strings.TrimSuffix(string(b), `"`)) {
 					t.Errorf("message %d is %s\nwant in it %q", i+1, lines[i], w)
 				}
 			}
 			args, _ := os.ReadFile(filepath.Join(dir, "args"))
 			if got := strings.Contains(string(args), `"deny":["`+textOnlyRule+`"]`); got != c.rule {
 				t.Errorf("the rule in the settings: %v\n%s", got, args)
+			}
+			if got := slices.Contains(strings.Split(string(args), "\n"), wordsOnlyFlag); got != (c.version == textRuleFrom) {
+				t.Errorf("started with %s: %v\n%s", wordsOnlyFlag, got, args)
 			}
 
 			// the words sent beside tool results
@@ -127,19 +135,28 @@ done
 			}
 			r, w := io.Pipe()
 			beside := &subscriptionRun{stdin: w, words: run.words}
-			beside.exited = make(chan struct{})
-			close(beside.exited)
 			got := make(chan string, 1)
 			go func() {
 				b := make([]byte, 64<<10)
 				n, _ := r.Read(b)
 				got <- string(b[:n])
 				r.Close()
+				// Claude Code says it queued them
+				beside.mu.Lock()
+				defer beside.mu.Unlock()
+				for id, in := range beside.queued {
+					in <- ""
+					delete(beside.queued, id)
+				}
 			}()
-			if err := beside.queue("beside @agent-Plan and @"+there, nil); err != nil {
+			if err := beside.queue(t.Context(), "/beside @agent-Plan and @"+there, nil); err != nil {
 				t.Fatal(err)
 			}
-			b, _ := json.Marshal(want("beside @agent-Plan and @" + there))
+			words := want("/beside @agent-Plan and @" + there)
+			if !c.tui {
+				words = "[user message]\n" + words[1:] // it would keep one for the next turn
+			}
+			b, _ := json.Marshal(words)
 			if line := <-got; !strings.Contains(line, string(b)) {
 				t.Errorf("queued %s\nwant in it %s", line, b)
 			}
@@ -147,19 +164,77 @@ done
 	}
 }
 
-// A run in the folder its caller named: a name of that folder's is text for
-// a caller on this computer, for one that only looks like it and for one on
-// another, and a name it hasn't is as the caller wrote it.
+// A -p run that goes on from its session is told a message that begins with
+// a slash as the turns before it were, after one space, and the session has
+// those as they were told: the conversation the model reads stays the same.
+func TestClaudeRunToldSlashFirst(t *testing.T) {
+	h := newResumeHarness(t)
+	h.ask("rules", "/a one")
+	h.ask("rules", "/a one", "/b two")
+	h.ask("rules", "/a one", "/b two", "no /c")
+	runs := h.runs()
+	if len(runs) != 1 {
+		t.Fatalf("%d runs, not the conversation's one", len(runs))
+	}
+	in := func(what, lines string, want ...string) {
+		t.Helper()
+		if n := strings.Count(lines, "\n"); n != len(want) {
+			t.Fatalf("%s: told %d messages, want %d:\n%s", what, n, len(want), lines)
+		}
+		i := 0
+		for l := range strings.Lines(lines) {
+			if !strings.Contains(l, `"text":"`+want[i]) {
+				t.Errorf("%s: told %swant in it %q", what, l, want[i])
+			}
+			i++
+		}
+	}
+	var sid string
+	for pid := range runs {
+		sid = "s" + pid
+	}
+	// the session's file has each message as the run was told it
+	session := func() string {
+		t.Helper()
+		kept, _ := filepath.Glob(filepath.Join(h.config, "projects", "*", sid+".jsonl"))
+		if len(kept) != 1 {
+			t.Fatalf("sessions %v", kept)
+		}
+		b, _ := os.ReadFile(kept[0])
+		return string(b)
+	}
+	in("the run", session(), " /a one", " /b two", "no /c")
+
+	for i := range idleMost {
+		h.ask(fmt.Sprintf("rules %d", i), "x")
+	}
+	eventually(t, "the run still going", func() bool { return len(h.s.subscription.idle) == idleMost })
+	before := h.runs()
+	h.ask("rules", "/a one", "/b two", "no /c", "/d four")
+	for pid, log := range h.runs() {
+		if _, ok := before[pid]; !ok && !strings.Contains(log, "--resume "+sid) {
+			t.Errorf("a new run, not on its session:\n%s", log)
+		}
+	}
+	in("the resumed run", session(), " /a one", " /b two", "no /c", " /d four")
+}
+
+// A run in the folder its caller named: a name of that folder's is text,
+// and a name it hasn't is as the caller wrote it. A caller on another
+// computer is told its own folder, and its words are as it wrote them.
 func TestClaudeRunTextInTheCallersFolder(t *testing.T) {
-	for _, from := range []string{"", "127.0.0.1:9"} {
+	for from, want := range map[string]string{
+		"127.0.0.1:9": "see @ .git, @types/node, @Component and @ /gone, not a@b.example",
+		"192.0.2.7:9": "see @.git, @types/node, @Component and @ /gone, not a@b.example",
+	} {
 		dirs, own, _, _, told := claudeWorkDirsBody(t, from, nil, func(home string) string {
 			rules, _ := json.Marshal("Working directory: " + home)
 			return `{"model":"claude-sonnet-5","max_tokens":100,"system":` + string(rules) + `,"messages":[{"role":"user","content":"see @.git, @types/node, @Component and @/gone, not a@b.example"}]}`
 		})
-		if len(dirs) == 0 || dirs[0] == own {
-			t.Fatalf("%q: ran in %v, not the caller's folder", from, dirs)
+		if here := from == "127.0.0.1:9"; len(dirs) == 0 || (dirs[0] != own) != here {
+			t.Fatalf("%q: ran in %v, magpie's folder %s, want the caller's: %v", from, dirs, own, here)
 		}
-		if want := "see @ .git, @types/node, @Component and @ /gone, not a@b.example"; !strings.Contains(told, want) {
+		if !strings.Contains(told, want) {
 			t.Errorf("%q: told %s\nwant in it %q", from, told, want)
 		}
 	}

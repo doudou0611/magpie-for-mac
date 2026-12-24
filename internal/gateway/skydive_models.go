@@ -11,11 +11,14 @@ package gateway
 // its key's models, limits and end, its masking, its routing — and each
 // has its own row in Usage.
 //
+// It hears the user too, through a transcriber (skydive_voice.go).
+//
 // The model is shown still pictures, which the client takes when asked: a
 // client says that it does in its offer (turn.StillsKey). One that sends a
 // video alone is turned away, as nothing here reads one.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -39,6 +42,8 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	skybridge "github.com/yetone/magpie/internal/skydive/bridge"
 	"github.com/yetone/magpie/internal/skydive/driver"
+	"github.com/yetone/magpie/internal/skydive/memory"
+	"github.com/yetone/magpie/internal/skydive/record"
 	"github.com/yetone/magpie/internal/skydive/turn"
 )
 
@@ -87,6 +92,12 @@ func (s *Server) skydiveByModel(w http.ResponseWriter, r *http.Request, call *Ca
 		return
 	}
 	call.Provider = p.ID
+	// whom what the user asks is told: a group's own are told of each
+	// other's, as in one conversation
+	vendor := p.ID
+	if g, _, ok := provider.FindGroup(named); ok {
+		vendor = g.ID
+	}
 	stills := false
 	gjson.GetBytes(body, "session.computer."+turn.StillsKey+".types").ForEach(func(_, v gjson.Result) bool {
 		stills = stills || v.Str == turn.StillType
@@ -122,6 +133,7 @@ func (s *Server) skydiveByModel(w http.ResponseWriter, r *http.Request, call *Ca
 
 	bridge, sdp, err := skybridge.Host(gjson.GetBytes(body, "transport.sdp").String(), skybridge.Options{
 		At: at.At, From: at.From, Message: t.message, Opened: t.opened, Live: t.goesOn, Look: skydiveLook, Ended: t.ended,
+		Sound: t.voice(),
 	})
 	if err != nil {
 		t.stop()
@@ -133,10 +145,14 @@ func (s *Server) skydiveByModel(w http.ResponseWriter, r *http.Request, call *Ca
 		return
 	}
 	t.bridge = bridge
+	var past *memory.Tasks
+	if SkydiveRemembers() {
+		past = t.s.book.Tasks(vendor, skydiveWhose(r))
+	}
 	t.driver = driver.New(ctx, driver.Options{
 		Context:  gjson.GetBytes(body, "session.context").String(),
 		Platform: skydivePlatform(gjson.GetBytes(body, "session.computer.platform").Str),
-		Grid:     grid, Model: t.ask, Tell: t.tell, Note: t.step,
+		Grid:     grid, Model: t.ask, Tell: t.tell, Note: t.step, Memory: past, Keeps: SkydiveRemembers,
 	})
 	err = t.s.add(t, skydiveWhose(r))
 	close(t.ready)
@@ -188,6 +204,9 @@ func (s *Server) skydiveWorker(w http.ResponseWriter, r *http.Request, asked str
 	if !ok {
 		if off, isOff := provider.SwitchedOff(id); isOff && nameTold(r, id) {
 			return no(http.StatusNotFound, switchedOff(off, asked))
+		}
+		if why, is := noChatGroupRefused(id); is && nameTold(r, id) {
+			return no(http.StatusBadRequest, why)
 		}
 		return no(http.StatusNotFound, unknownModel(r, asked, ""))
 	}
@@ -286,13 +305,25 @@ func (t *skydiveSession) goesOn() (last []byte, on bool) {
 	if t.bridge.Came() {
 		t.counted = skydiveCount(t.r, t.counted, false)
 	}
-	code, why := skydiveMay(access.Caller(t.r.Context()), true)
+	if redactionWantedFor(access.WithIdentity(t.r.Context(), skydiveNow(t.r))) {
+		t.notes.forget() // as one that begins now has none
+	}
+	code, why := skydiveMay(t.r, true)
 	if why == "" {
 		return nil, true
 	}
 	t.notes.say("magpie ended it: " + why)
 	return skydiveError(code, why), false
 }
+
+// skydiveSaid is a refusal in words that may name an account or a key, or
+// give back what was asked: the record has only its code.
+type skydiveSaid struct {
+	code string
+	said string
+}
+
+func (e skydiveSaid) Error() string { return e.said }
 
 // step notes how one of the driver's went. The driver says so one at a
 // time.
@@ -304,6 +335,21 @@ func (t *skydiveSession) step(st driver.Step) {
 		line += ": " + skydiveCut(st.Err.Error())
 	}
 	t.notes.say(line)
+	SkydiveRecord.Add("gateway: step %d, %d ms to see the screen, %d ms to think, %d ms to act%s", st.N,
+		st.Look.Milliseconds(), st.Think.Milliseconds(), st.Act.Milliseconds(), skydiveWhy(st.Err, t.model))
+}
+
+// skydiveWhy is how a step failed as the record has it: a vendor's words by
+// their code alone, and the model without its name.
+func skydiveWhy(err error, model string) string {
+	var said skydiveSaid
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &said):
+		return ": " + said.code
+	}
+	return record.Because("", strings.ReplaceAll(err.Error(), model, "the model"))
 }
 
 // Close ends the session, and returns once nothing of it is left.
@@ -335,14 +381,15 @@ func (t *skydiveSession) ended(st skybridge.Stats) {
 		line += "; " + t.notes.done()
 	}
 	log.Printf("skydive: %s", line)
+	skydiveRecorded("another model", false, st, t.notes.done())
 }
 
 // ask asks the model for a step.
 func (t *skydiveSession) ask(ctx context.Context, a driver.Ask) (driver.Reply, error) {
 	// a key that is no more isn't one to the gateway: on this computer the
 	// step would be served as a request without one
-	if _, why := skydiveMay(access.Caller(t.r.Context()), true); why != "" {
-		return driver.Reply{}, errors.New(why)
+	if code, why := skydiveMay(t.r, true); why != "" {
+		return driver.Reply{}, skydiveSaid{code, why}
 	}
 	q := &Request{Model: t.model, System: a.System, MaxTokens: skydiveStepMost, Effort: "low", Messages: []Message{{Role: "user", Parts: []Part{
 		{Kind: Text, Text: a.Before},
@@ -357,7 +404,7 @@ func (t *skydiveSession) ask(ctx context.Context, a driver.Ask) (driver.Reply, e
 	defer stop()
 	defer context.AfterFunc(ctx, stop)()
 	w := httptest.NewRecorder()
-	t.from.via.ServeHTTP(w, t.request(in, buildAnthropic(q, t.model)))
+	t.from.via.ServeHTTP(w, t.request(in, "/v1/messages", "application/json", buildAnthropic(q, t.model)))
 	if err := context.Cause(ctx); err != nil {
 		return driver.Reply{}, err
 	}
@@ -376,7 +423,7 @@ func (t *skydiveSession) ask(ctx context.Context, a driver.Ask) (driver.Reply, e
 	err := json.Unmarshal(w.Body.Bytes(), &out)
 	switch {
 	case out.Error != nil && out.Error.Message != "":
-		return driver.Reply{}, errors.New(out.Error.Message)
+		return driver.Reply{}, skydiveSaid{fmt.Sprint("HTTP ", w.Code), out.Error.Message}
 	case w.Code >= 300 || out.Error != nil:
 		return driver.Reply{}, fmt.Errorf("%s answered with an error: %d %s", t.model, w.Code, http.StatusText(w.Code))
 	case err != nil:
@@ -398,9 +445,9 @@ func (t *skydiveSession) ask(ctx context.Context, a driver.Ask) (driver.Reply, e
 	return got, nil
 }
 
-// request is the Messages request a step is: from where the offer came,
-// with what it said of itself.
-func (t *skydiveSession) request(ctx context.Context, body []byte) *http.Request {
+// request is one the session makes of the gateway, a step's to /v1/messages:
+// from where the offer came, with what it said of itself.
+func (t *skydiveSession) request(ctx context.Context, path, ctype string, body []byte) *http.Request {
 	r := t.from.req.Clone(ctx)
 	for k := range r.Header {
 		switch ck := http.CanonicalHeaderKey(k); {
@@ -408,16 +455,16 @@ func (t *skydiveSession) request(ctx context.Context, body []byte) *http.Request
 			delete(r.Header, k)
 		}
 	}
-	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Content-Type", ctype)
 	r.Header.Set("Accept", "application/json")
 	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	if sessionOf(r.Header) == "" {
 		r.Header.Set(SessionHeader, t.id) // its steps are one conversation
 	}
 	u := *r.URL
-	u.Path, u.RawPath = strings.TrimSuffix(strings.TrimSuffix(u.Path, skydivePath), "/v1")+"/v1/messages", ""
+	u.Path, u.RawPath = strings.TrimSuffix(strings.TrimSuffix(u.Path, skydivePath), "/v1")+path, ""
 	r.URL, r.RequestURI = &u, ""
-	r.Body = io.NopCloser(strings.NewReader(string(body)))
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.GetBody = nil
 	r.ContentLength, r.TransferEncoding = int64(len(body)), nil
 	return r

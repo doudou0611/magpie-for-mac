@@ -2,6 +2,7 @@ package settings
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -73,7 +74,7 @@ func TestSetSkydivePrefs(t *testing.T) {
 		t.Errorf("choices nobody made are in the file: %s", b)
 	}
 	want := SkydivePrefs{By: "claude/m 1", Model: "fastest", Speed: "deliberate", Display: 7, Instructions: "Speak briefly.",
-		Folder: "/tmp/out", SeeComposer: true, Shortcut: SkydiveNoShortcut, Account: "me@example.com"}
+		Folder: "/tmp/out", SeeComposer: true, Shortcut: SkydiveNoShortcut, Account: "me@example.com", NoMemory: true}
 	if err := SetSkydivePrefs(want); err != nil {
 		t.Fatal(err)
 	}
@@ -88,5 +89,38 @@ func TestSetSkydivePrefs(t *testing.T) {
 	}
 	if err := SetSkydivePrefs(SkydivePrefs{}); err != nil || Load().SkydivePrefs != (SkydivePrefs{}) {
 		t.Errorf("not set back: %v, %+v", err, Load().SkydivePrefs)
+	}
+}
+
+// Who had Skydive on when no display chosen was the main one alone doesn't
+// know that it is all of them now, whatever else they save; who turns it on
+// since does, and keeps knowing.
+func TestSkydiveKnowsAll(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Path(), []byte(`{"skydive":true,"skydivePrefs":{"speed":"fast"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSkydive(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetOnTop(true); err != nil {
+		t.Fatal(err)
+	}
+	if s := Load(); !s.Skydive || s.SkydivePrefs != (SkydivePrefs{Speed: "fast"}) {
+		t.Fatalf("on since before the change, it has %+v", s.SkydivePrefs)
+	}
+	for _, on := range []bool{false, true, true, false} {
+		if err := SetSkydive(on); err != nil {
+			t.Fatal(err)
+		}
+		if on && Load().SkydivePrefs != (SkydivePrefs{Speed: "fast", KnowsAll: true}) {
+			t.Fatalf("turned on, it has %+v", Load().SkydivePrefs)
+		}
+	}
+	if !Load().SkydivePrefs.KnowsAll {
+		t.Error("forgotten as it was turned off")
 	}
 }
