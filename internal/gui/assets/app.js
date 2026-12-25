@@ -23,6 +23,19 @@ window.magpieWindowVisibility = (v) => {
   document.dispatchEvent(new Event("visibilitychange"));
 };
 addEventListener("focus", () => magpieWindowVisibility(true)); // focused is on screen
+// onSight tells fn whether e can be seen, as that changes: on screen, on
+// the page that is open, in a window that isn't hidden. What draws by the
+// frame asks for frames only then: one asked for draws the whole window.
+function onSight(e, fn) {
+  let on;
+  const tell = () => fn(on && !document.hidden), io = new IntersectionObserver((es) => {
+    on = es.at(-1).isIntersecting;
+    document[on ? "addEventListener" : "removeEventListener"]("visibilitychange", tell);
+    tell();
+  });
+  io.observe(e);
+  return io;
+}
 // kept: magpie.<k> in localStorage as JSON; d when none, not d's kind or
 // unreadable. keep writes one, for this time only if it can't be kept
 function kept(k, d) { try { const v = JSON.parse(localStorage.getItem("magpie." + k)); return v && typeof v == typeof d && Array.isArray(v) == Array.isArray(d) ? v : d; } catch { return d; } }
@@ -228,6 +241,7 @@ async function api(path, body, heads, signal) {
     if (data?.changed) err.changed = data.changed; // an undo's parts changed since (davsync/undo-sync)
     if (data?.reasons) data.detail = reasonWords(JSON.parse(data.reasons));
     if (data?.said) err.message = t(data.said, data); // an i18n.js key (api.go)
+    if (data?.lines) err.message = JSON.parse(data.lines).map((l) => l.said ? t(l.said, l) : l.error).join("\n"); // several of them, or errors' own words
     // over a limit: a plugin's page is handed the code with the words (#5688)
     if (data?.code === "options_too_large" || data?.code === "too_large") err.code = data.code;
     // an account the agent is signed in to, refused removal while it has
@@ -311,6 +325,7 @@ function el(tag, cls, text) {
   if (cls) e.className = cls;
   if (text instanceof Node) e.append(text);
   else if (text !== undefined) e.textContent = text;
+  tookSaid(e, text);
   return e;
 }
 // replaceKeeping is parent.replaceChildren(...nodes) that leaves a node
@@ -484,7 +499,7 @@ function saidOk(msg, ms, a, c, notice = state.notice) {
   status(notice ? withNotice(msg, notice) : msg, notice ? "warn" : "ok", notice ? 9000 : ms);
 }
 // statusErr: a failed call's message, as the status line's error
-function statusErr(e) { status(tNotice(e.message), "err"); }
+function statusErr(e) { status(tRefusal(e.message), "err"); }
 function statusTErr(e) { status(t(e.message), "err"); }
 function settingsErr(e) { statusTErr(e); renderSettings(); }
 function status(msg, kind = "", ms = kind === "err" ? 8000 : 3500, act) {
@@ -605,6 +620,7 @@ function renderAgents() {
     const fieldBtn = (f, cls) => {
       const b = el("button", "field " + cls);
       const opt = ownOpt(f, optionFor(f, f.value));
+      b._own = t(f.label);
       b.title = claudePicks(a, f) && !f.value ? t("{label}: {value}", { label: t(f.label), value: t(AUTO_MODE_UNSET) }) + "\n" + t(CLAUDE_PICKS)
         : t("{label}: {value}", { label: t(f.label), value: (ownWords(f) && opt?.label) || f.value || t("agent default") }) + (opt?.note ? ` · ${opt.note}` : "");
       if (f.value && opt?.direct) b.title += "\n" + directSaid(a, opt);
@@ -1218,7 +1234,7 @@ function profileDetail(p, footed) {
 // (#1013), or its requests through a proxy that drops them (Codex,
 // Muma102kMichael on X), it says what must listen there, or moves a WSL
 // config to Windows' new address.
-function driftFix(a, label = "Apply again") {
+function driftFix(a, label = "Reconnect") {
   const d = a.drift, f = a.fields.find((x) => x.key === d.field);
   const want = (f && optionFor(f, d.want)?.label) || d.want;
   const fix = el("button", "ag-fix");
@@ -1272,7 +1288,7 @@ function explainDrift(a) {
 const DRIFT_WHY = {
   unwired: "{agent} no longer goes through magpie — its config was changed",
   replaced: "{agent} was switched off {model} outside magpie",
-  bypassed: "{agent} was used without going through magpie — restart it after applying",
+  bypassed: "{agent} was used without going through magpie — Reconnect, then restart it",
   unreachable: "{agent} is set up, but nothing answers at the address it reaches magpie by",
   proxied: "{agent} reaches magpie through a proxy that doesn't pass its requests on",
   outside: "{agent} is set up, but a setting outside its config takes it past magpie",
@@ -1547,9 +1563,11 @@ function connectLine(a, kind) {
   }
   if (kind === "empty" && !switchable(a) && !a.signIns) { say(t("Add a key or a subscription first; then there are models to connect")); return line; }
   if (a.appSnag) { say(t("The {agent} app hit an error · quit it and open it again", { agent: a.name }), "wait"); return line; }
+  // the installed version can't be on magpie, connected or not (agent.Limit: Cursor Private Inference from 3.35.4)
+  if (a.limit) { line.classList.add("why"); say(tNotice(a.limit), a.wired && "wait"); return line; }
   if (!a.wired && a.native && a.native.provider !== "disconnected") {
-    say(t(a.native.detail), "bad");
-    if (a.native.provider === "invalid") line.append(driftFix(a, "Reconnect"));
+    say(tNotice(a.native.detail), "bad");
+    if (a.native.provider === "invalid") line.append(driftFix(a));
     return line;
   }
   if (!a.wired) {
@@ -1594,7 +1612,7 @@ function connectLine(a, kind) {
     words.title = tNotice(a.drift.detail) || "";
     // another model is picked right beside it: that is never cut short
     if (a.drift.unserved) line.classList.add("why");
-    else line.append(driftFix(a, "Reconnect"));
+    else line.append(driftFix(a));
     return line;
   }
   line.classList.add("on");
@@ -2352,7 +2370,12 @@ function connectPanel(a, { fields, fieldBtn }) {
     const said = (s, cmd) => { const [pre, post] = t(s, { agent: a.name }).split("{cmd}"); return line(pre, code(cmd), post || ""); };
     if (kindOf(a) === "claude") parts.push(said("New sessions take it; switch the tiers in {cmd}.", "/model"));
     // its own models still there beside magpie's (Codex on ChatGPT)
-    else if (a.joined) parts.push(said("Reopen {agent}: its own models stay in {cmd}, and magpie's join them.", at));
+    else if (a.joined) {
+      parts.push(said("Reopen {agent}: its own models stay in {cmd}, and magpie's join them.", at));
+      // the ChatGPT app reads that list in Codex; Chat and Work can show the
+      // server's own, which magpie can't add to (mymissbook on X; #6142, #8667)
+      if (a.id === "codex") parts.push(line(t("In the ChatGPT app, switch to Codex with the sidebar's menu; Chat and Work may list only ChatGPT's own models.")));
+    }
     else if (STARTS_WITH.has(kindOf(a))) parts.push(said("Reopen {agent}, then pick any model in {cmd}.", at));
     else parts.push(said("Pick any model in {agent}'s {cmd}.", at));
     if (staleNow(a)) {
@@ -4199,6 +4222,7 @@ function extraField(a, f) {
   const b = el("button", "field extra" + (set ? " set" : ""));
   b.append(svg(EXTRA_GLYPH[f.label] || EXTRA_GLYPH.tiers, 13, 1.5));
   const opt = optionFor(f, f.value);
+  b._own = t(f.label);
   b.title = said ? t("{label}: {value}", { label: t(f.label), value: said.name }) + "\n" + said.line
     : f.label === SUB_EFFORT ? subEffortTitle(a, f, opt) : f.menu ? menuTitle(f)
     : t("{label}: {value}", { label: f.label === MEMORIES ? t("Codex memories model") : t(f.label), value: t(opt?.label || f.value || (f.label === MEMORIES ? MEMORIES_DEFAULT : f.label === SUB_MODEL ? "the model the lead asks for" : f.label === AUTO_MODE ? AUTO_MODE_UNSET : f.label === ADVISOR ? "Off" : f.label === COMPACT_MODEL ? COMPACT_UNSET : leadPicks(a, f) ? "the lead's pick, else same as model" : "same as model")) }) + (opt?.note && !FOLLOWS_MODEL.includes(f.label) ? "\n" + t(opt.note) : "") + (leadPicks(a, f) ? "\n" + t(claudePicks(a, f) ? CLAUDE_PICKS : LEAD_PICKS) : "");
@@ -5233,7 +5257,7 @@ function effortBars(f) {
   const e = el("span", "eff");
   e.dataset.l = effortLit(f, 3);
   e.append(el("i"), el("i"), el("i"));
-  if (f) e.title = t("{label}: {value}", { label: t(f.label), value: effortName(optionFor(f, f.value) || { value: f.value }) });
+  if (f) e._own = t(f.label), e.title = t("{label}: {value}", { label: t(f.label), value: effortName(optionFor(f, f.value) || { value: f.value }) });
   return e;
 }
 
@@ -6678,7 +6702,7 @@ $("#pvSelect").onclick = async () => await leaveDraft() && import("./pvpick.js")
 let pvQuery = "";
 function providerText(p, row) {
   const a = p.account;
-  return [row.textContent, p.id, p.name, p.preset, p.host, p.chat, p.responses, p.anthropic, p.gemini,
+  return [row.textContent, p.id, p.name, p.vendorName, p.preset, p.host, p.chat, p.responses, p.anthropic, p.gemini,
     a?.user, a?.agentName, a?.plan, ...(a?.logins || []).flatMap((l) => [l.user, l.plan]),
     ...Object.values(p.accountNames || {}), ...Object.values(p.accountUsers || {}), ...(p.keyList || []).map((k) => k.name),
   ].filter(Boolean).join(" ").toLowerCase();
@@ -7041,7 +7065,7 @@ function segs(items, current, onPick) {
   // its thumb is kept by its place (segsPlace), not its options
   let key = kind + "#" + ++segsMade;
   for (const [id, name] of items) {
-    const b = el("button", "opt" + (id === current ? " on" : ""), name);
+    const b = tEl("button", "opt" + (id === current ? " on" : ""), name);
     b.type = "button";
     b.dataset.seg = id;
     b.setAttribute("aria-pressed", String(id === current));
@@ -7738,7 +7762,7 @@ let fieldIDs = 0;
 // (yujezhang on X, 11-10: "界面只保留完成操作必需的信息"). lead is the
 // one short line that stays in sight there: what turning it on costs.
 function field(label, control, hint, lead) {
-  const l = el("label", "", label);
+  const l = tEl("label", "", label);
   const wrap = el("div", hint ? "fld" : "");
   wrap.append(control);
   if (hint) {
@@ -7800,10 +7824,11 @@ function keyEye(key, read, typed) {
   return eye;
 }
 function input(value, placeholder, type = "text") {
-  const i = el("input");
+  const said = tSaid, i = el("input");
   i.type = type;
   i.value = value || "";
   i.placeholder = placeholder || "";
+  if (said === placeholder) tSaid = said, tookSaid(i, said);
   i.spellcheck = false;
   i.autocomplete = "off";
   i.onkeydown = (e) => {
@@ -8370,7 +8395,7 @@ function limitRestBody(body, d) {
 function advancedSet(d, p) {
   return (d.headers || []).some(([k]) => (k || "").trim()) || !!(d.extraBody || "").trim() || !!(d.replyHeaders || d.passHeaders || "").trim() ||
     !!d.proxyMode || Object.values(d.accountProxies || {}).some((x) => x?.mode) || Object.values({ ...d.keyPriceRates, ...(d.endpointPriceRates || p?.endpointPriceRates) }).some((v) => String(v).trim()) ||
-    [d.concurrency, d.maxAccounts, d.queueLimit, d.queueWait, d.firstToken, d.maxRPM, d.maxSessions, d.priceRate, d.topUpRate ?? p?.topUpRate, d.contexts, d.outputs, d.compacts].some((v) => String(v ?? "").trim()) ||
+    [d.concurrency, d.maxAccounts, d.queueLimit, d.queueWait, d.firstToken, d.maxRPM, d.maxSessions, d.priceRate, d.topUpRate ?? p?.topUpRate, d.contexts, d.outputs, d.compacts, p?.displayName].some((v) => String(v ?? "").trim()) ||
     !!d.rateWindows?.length ||
     !!(d.searches || d.authHeader || d.passUserAgent === false || d.unredacted || d.countFree || d.billing || d.pinUpstream || d.nativeCompaction || d.balanceToken || d.limitRestOff || d.rateRestOff || d.limitRestCap || d.noQueue || d.retryInPlaceOff || d.retryCount != null || d.retryCodes || d.passCodes || d.noBalanceProbe || d.http1 || d.socket || d.imageFilesOff || d.nativeFetch || d.flex || d.passErrors || p?.streamOff || p?.streamOnly || p?.replayReasoning || d.clientCert || d.serverCA || d.serverPin || d.resolve) ||
     !!d.fallback?.length || !!(p?.balanceToken?.set || p?.maxImages || p?.imageSide || p?.budgets) ||
@@ -8789,7 +8814,7 @@ function iconPicker(ed) {
         draw();
         syncHead();
       } catch (e) {
-        if (current()) editorError(e.message);
+        if (current()) editorError(tRefusal(e.message));
       }
     };
     const choose = el("button", "text", t("Choose a picture…"));
@@ -8847,7 +8872,7 @@ function iconPicker(ed) {
       if (!moreIcons) {
         builtin.disabled = true;
         try { moreIcons = (await import("./providericons.js")).MORE_ICONS; }
-        catch (e) { if (current()) editorError(e.message); return; }
+        catch (e) { if (current()) editorError(tRefusal(e.message)); return; }
         finally { builtin.disabled = false; }
         if (!current()) return;
       }
@@ -8935,9 +8960,9 @@ const BIRD = `<svg viewBox="0 0 44 44"><use href="#bird" clip-path="url(#bird-bo
 const SKEL = ".skeleton, .pm-card.ghost .sk, .pm-rec.ghost .sk";
 // the skeletons a reader sees now: on screen, big enough to stand on, and
 // not under a dialog or out of their scroller
-function skelSeen() {
+function skelSeen(of = document.querySelectorAll(SKEL)) {
   const out = [];
-  for (const s of document.querySelectorAll(SKEL)) {
+  for (const s of of) {
     const r = s.getBoundingClientRect();
     if (r.width < 16 || r.height < 4 || r.top < 24 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) continue;
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 3));
@@ -8946,14 +8971,16 @@ function skelSeen() {
   }
   return out;
 }
-// It looks every 250ms only while a skeleton is in the page: an observer
-// starts the look when one is added, the look stops itself once none is
-// left, and with the bird turned off neither runs (a 1-core server:
+// It looks every 250ms only while a skeleton is in sight: one observer
+// hears of each skeleton added, another says which of them are on screen,
+// and the look stops itself once none is. One left in a page the reader
+// went away from while it loaded is in sight of nobody: it kept the whole
+// document searched 4 times a second until that page was opened again.
+// With the bird turned off none of them runs (a 1-core server:
 // Yayoi_no_yume on X). With motion reduced the bird never comes, so the
-// look stops and only the observer waits: it went on 4 times a second for
-// a skeleton left in the page while "Reduce motion" was on (氘氚 on
-// Discord).
+// look doesn't either (氘氚 on Discord).
 let skelSince = 0, skelFlying = false, skelTick = 0;
+const skelIn = new Set();
 // Once come, the bird lands three times (~1.6s) before a read goes in (the
 // owner, 10-30). At most 3s: a hidden window draws no frames.
 let skelGate = null, skelWaiting = 0;
@@ -8962,24 +8989,34 @@ async function skelHold() {
   skelWaiting++;
   try { await skelGate; } finally { skelWaiting--; }
 }
+const skelLook = new IntersectionObserver((es) => {
+  for (const { target: s, isIntersecting: on } of es) {
+    on ? skelIn.add(s) : skelIn.delete(s);
+    s.isConnected || skelLook.unobserve(s);
+  }
+  if (!skelIn.size || skelTick || calm()) return;
+  skelTick = setInterval(() => {
+    for (const s of skelIn) s.isConnected && s.matches(SKEL) || skelIn.delete(s);
+    if (calm() || !skelFlying && !skelIn.size) return (clearInterval(skelTick), skelTick = skelSince = 0);
+    if (skelFlying || document.hidden) return (skelSince = 0);
+    if (!skelSince) return (skelSince = Date.now());
+    if (Date.now() - skelSince >= 450 && skelSeen(skelIn).length) skelBird();
+  }, 250);
+});
+const skelFind = (n) => { for (const s of n.querySelectorAll(SKEL)) skelLook.observe(s); };
 const skelAdded = new MutationObserver((recs) => {
-  for (const r of recs) for (const n of r.addedNodes) if (n.nodeType === 1 && (n.matches(SKEL) || n.querySelector(SKEL))) return skelWatch();
+  for (const r of recs) for (const n of r.addedNodes) if (n.nodeType === 1) n.matches(SKEL) && skelLook.observe(n), skelFind(n);
 });
 function skelWatch() {
   if (birdOff()) {
     clearInterval(skelTick);
     skelTick = skelSince = 0;
+    skelIn.clear();
+    skelLook.disconnect();
     return skelAdded.disconnect();
   }
-  if (skelTick) return;
-  if (calm() || !document.querySelector(SKEL)) return skelAdded.observe(document.body, { childList: true, subtree: true });
-  skelAdded.disconnect();
-  skelTick = setInterval(() => {
-    if (calm() || !skelFlying && !document.querySelector(SKEL)) return (skelSince = 0, clearInterval(skelTick), skelTick = 0, skelWatch());
-    if (skelFlying || document.hidden) return (skelSince = 0);
-    if (!skelSince) return (skelSince = Date.now());
-    if (Date.now() - skelSince >= 450 && skelSeen().length) skelBird();
-  }, 250);
+  skelAdded.observe(document.body, { childList: true, subtree: true });
+  skelFind(document);
 }
 skelWatch();
 // A form row whose control starts with a text field is set at its top,
@@ -10030,6 +10067,7 @@ function drawEditor(p, presetID) {
       if (!prefs) loadSettings().then(draw, () => {});
       advIn.append(...field(t("Codex client"), box, t("Which Codex requests to your ChatGPT accounts say they come from: the CLI or the desktop app")));
     }
+    advImport("Display name", import("./dispname.js"), (at) => dispName(p, draft, at));
     // a subscription's window too: Codex's backend says 272K for models
     // that take 872K (#120)
     const cx = input(draft.contexts || "", t("e.g. 128k · or gpt-6=1m, comma separated"));
@@ -10098,10 +10136,10 @@ function drawEditor(p, presetID) {
       if (priceTypedError(ed)) return;
       const picked = accountModelsDraft(p);
       if (picked === false) return pickError();
-      const body = { id: p.id, models: chosenIds(), byHand: addedIds(), match: draft.match, noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), ...awayDropped(p), unlisted: draft.unlisted, ...self.mediaHidden?.(draft), fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, imageSide: self.imageSideOf?.(ed), proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction && { nativeCompaction: !!draft.nativeCompaction }), ...(p.takesSocket && { socket: draft.socket || "" }), ...routingOfDraft(p) };
+      const body = { id: p.id, models: chosenIds(), byHand: addedIds(), match: draft.match, noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), ...awayDropped(p), unlisted: draft.unlisted, ...self.mediaHidden?.(draft), fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, imageSide: self.imageSideOf?.(ed), proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction && { nativeCompaction: !!draft.nativeCompaction }), ...(p.takesSocket && { socket: draft.socket || "" }), displayName: draft.displayName, ...routingOfDraft(p) };
       if (restOff) limitRestBody(body, draft);
       saving(saveBtn, t("Saving…"));
-      saveAccountModelsDraft(picked).then(() => savePluginOptions(subOf(a.agent))).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, t("{name} saved", { name: p.name })), (e) => { doneSaving(saveBtn); editorError(e.message || String(e)); }); };
+      saveAccountModelsDraft(picked).then(() => savePluginOptions(subOf(a.agent))).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, t("{name} saved", { name: p.name })), (e) => { doneSaving(saveBtn); editorError(tRefusal(e.message || String(e))); }); };
     bar.append(cancel, saveBtn);
     ed.append(bar);
     return ed;
@@ -10627,7 +10665,7 @@ function drawEditor(p, presetID) {
     ed.append(...wsRow);
     fill();
     // Jev's own presets name it; the others ask their own decision models
-    const jev = decideOnly(p || pr) && /jev/i.test(pr?.name || p?.name || "");
+    const jev = (p?.preset || pr?.id) === "cloudflare-jev" || decideOnly(p || pr) && /jev/i.test(pr?.name || p?.name || "");
     ed.append(...field(t(jev ? "Jev endpoint" : "System One endpoint"), du, tmpl().includes(WORKSPACE) ? t("The address the decision model is asked at, POST …/systemone under it; the workspace ID above fills it in") : jev ? t("The address Jev is asked at; paste the one from your gateway's docs, e.g. Cloudflare's …/accounts/<account id>/ai/run") : t("The address its decision models are asked at, POST …/systemone under it")));
   }
 
@@ -10870,7 +10908,7 @@ function drawEditor(p, presetID) {
     if (picked === false) return pickError();
     saving(saveBtn, t(isNew ? "Adding…" : "Saving…"));
     const okMsg = t(isNew ? "{name} added" : "{name} saved", { name: draft.name || draft.id });
-    saveAccountModelsDraft(picked).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, okMsg), (e) => { doneSaving(saveBtn); editorError(e.message || String(e)); });
+    saveAccountModelsDraft(picked).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, okMsg), (e) => { doneSaving(saveBtn); editorError(tRefusal(e.message || String(e))); });
   };
   saveBtn.onclick = save;
   bar.append(cancel, saveBtn);
@@ -11506,7 +11544,7 @@ function testBtns(id) {
   for (const b of document.querySelectorAll("[data-tests]")) if (b.dataset.tests === id) b.textContent = on ? t("Stop") : b.dataset.label, b.title = on ? "" : b.dataset.tip;
 }
 function testButton(p, label, tip, run) {
-  const b = el("button", "text action", label), on = () => testsOn[p.id];
+  const b = tEl("button", "text action", label), on = () => testsOn[p.id];
   Object.assign(b.dataset, { tests: p.id, label, tip });
   b.title = tip;
   b.onclick = () => on()?.size ? on().forEach((ac, run) => { ac.abort(); api("provider/teststop", { run }).catch(() => {}); }) : run();
@@ -12116,7 +12154,7 @@ function renderModels(p) {
         if (m.api && !items.some(([k]) => k === m.api)) items.push([m.api, (PROTOS.find(([k]) => k === m.api) || [])[1] || m.api]);
         apiSeg = segs(items, apiNow(), (v) => {
           if (v === (m.api || "")) delete pref().api; else pref().api = v;
-          drawReset();
+          limitsAgain();
         });
         apiSeg.classList.add("mapi");
         apiSeg.title = t("The API {id} is asked on. Auto: as the vendor's list says, else each URL the provider has; pick one when the vendor serves it on that one only", { id: m.id });
@@ -12234,7 +12272,7 @@ function renderModels(p) {
         hrows[id] = [];
         if (p.takesModelHeaders) drawHeaders();
         for (const x of limits) if (x.own()) { x.i.value = ""; x.i.onchange(); }
-        drawReset();
+        limitsAgain();
       };
       const drawReset = () => {
         const x = prefs[id];
@@ -12247,7 +12285,7 @@ function renderModels(p) {
         reset.hidden = !custom;
       };
       row.append(unsaved, reset);
-      drawReset();
+      limitsAgain();
       names.append(row);
     }
     sheetFind(names, head, ids);
@@ -14229,8 +14267,9 @@ const agentShown = (agent, user) => user && accountShownOf(provOfAgent(agent), u
 // "magpie" beside the user's agents (eiyuuzaki2333 on X: 你也变成agent了吗).
 // "" for any other id.
 const ownAgentName = (id) => /^magpie($|-)/.test(id) ? t("Magpie's own requests") : "";
-// shownEl: the element naming it, .own-name when the name is the user's
-function shownEl(tag, cls, s) { return el(tag, (cls || "") + (s.own ? " own-name" : ""), s.text); }
+// shownEl: the element naming it, .own-name when the name is the user's,
+// and never a word of magpie's (tSaid, i18n.js)
+function shownEl(tag, cls, s) { tSaid = null; return el(tag, (cls || "") + (s.own ? " own-name" : ""), s.text); }
 // quotaShown: a usage card by its name: its account's own, a plugin's or a
 // seat's (Alias, withAccountNames), else its user; a key's card by the
 // key's name now, found by its fingerprint (key), its user then
@@ -14295,9 +14334,9 @@ function accountNameButton(p, user) {
 // an arrow up out of a tray: what leaves magpie, CLI_UP the other way
 const EXPORT_GLYPH = "M8 10.5v-8M4.5 6 8 2.5 11.5 6M3.5 13.5h9";
 function addRow(say, go, glyph = PLUS) {
-  const b = el("button", "acc add"), ic = el("span", "dot");
+  const n = el("span", "n", say), b = el("button", "acc add"), ic = el("span", "dot");
   ic.append(svg(glyph, 10, 1.8));
-  b.append(ic, el("span", "n", say));
+  b.append(ic, n);
   b.onclick = go;
   return b;
 }
@@ -15100,7 +15139,7 @@ function renderKeyAccounts(p) {
         providers = await api("keys/import", { id: p.id, key: keys.value, protocol: addingKey.protocol || "" });
       } catch (e) {
         doneSaving(add);
-        if (!editorError(e.message, "err")) statusErr(e);
+        if (!editorError(tRefusal(e.message), "err")) statusErr(e);
         return;
       }
       const { added = 0, had = 0 } = providers;
@@ -15501,7 +15540,7 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
     if (picked.length === value.length && picked.every((v) => value.includes(v))) return;
     choose(opts.map((o) => o.v).filter((v) => picked.includes(v)));
   } : null);
-  (typeFirst() && filter || items.find((b) => b.classList.contains("on")) || items[0]).focus(NO_SCROLL);
+  (typeFirst() && filter || items.find((b) => b.classList.contains("on")) || items[0] || filter).focus(NO_SCROLL);
 }
 
 // keyPill is a key provider's row badge: the key in use, or how many are.
@@ -15671,7 +15710,7 @@ async function providerAction(action, body, okMsg, base = "provider/") {
         }
       } catch { /* the error below says enough */ }
     }
-    if (!editorError(e.message, "err")) statusErr(e);
+    if (!editorError(tRefusal(e.message), "err")) statusErr(e);
     for (const b of document.querySelectorAll(".editor .busy")) doneSaving(b);
   }
 }
@@ -16015,11 +16054,14 @@ const dayOfKey = (k) => new Date(k + "T12:00:00");
 // this one way
 let chineseUnits = false, inUncached = false;
 // what the allowance cards leave off a window's reset line: "pace",
-// "whole" and "cost", and "resets" all a card says of resets, the
-// Auto-use resets lines too, wherever an allowance is shown
-// (settings.CardHide, Yi_timeL on X); the editor of ChatGPT's provider keeps
-// each account's Auto-use, and hiding never turns it on or off
+// "whole" and "cost", "resets" all a card says of resets, the Auto-use
+// resets lines too, wherever an allowance is shown, and "credits" its Use
+// credits line (settings.CardHide, Yi_timeL on X); the editor of ChatGPT's
+// provider keeps each account's switches, and hiding never turns one
 let cardHide = [];
+// how many of the Usage page's cards stand side by side, 0 as many as fit
+// (settings.CardColumns, VIDDsys39 on X)
+let cardColumns = 0;
 const resetsShown = () => !cardHide.includes("resets");
 function fmtN(n) {
   if ((locale === "zh" || locale === "zh-TW") && chineseUnits) {
@@ -17002,9 +17044,12 @@ let panelArranging = false, panelPeek = "";
 let panelZeroOpen = kept("panelZeroOpen", false);
 // quotaAtZero: a fresh reading with nothing left: each window used up and
 // any balance 0 or less (runking on Discord); not a failed or old one, a
-// percent, a text or unlimited window, Codex's credits, resets or a check-in
+// percent, a text or unlimited window, resets, a check-in, or credits or a
+// wallet it goes on on (provider.GoesOnCredits): Codex's switch is on for an
+// account with none too, whose spent week never folded (nb5p on Discord)
 function quotaAtZero(q) {
-  if (q.error || q.asOf || q.resets?.count || q.checkins || creditsOn(q)) return false;
+  if (q.error || q.asOf || q.resets?.count || q.checkins || q.wallet && creditsOn(q)
+    || q.windows?.some((w) => w.credits && (q.provider !== "codex" || creditsOn(q)))) return false;
   const ns = (q.balanceParts?.length ? q.balanceParts.map((p) => p.text) : q.balance ? [q.balance] : []).map((s) => String(s || "").match(/^(-?)[^\d-]*(-?)(\d[\d,]*(?:\.\d+)?)[^\d%]*$/));
   const ws = q.windows || [];
   return ws.length + ns.length > 0 && ns.every((m) => m && (m[1] || m[2] || !(+m[3].replace(/,/g, "") > 0)))
@@ -17451,6 +17496,9 @@ function renderPanelQuota(lazy) {
   const { cards, away } = panelPageCut(quotas, peek, hidden);
   // a balance, or a vendor's every account, at 0: behind the foot's button
   const zero = new Set(cards.filter((q) => quotaAtZero(q) && !peek(q)));
+  // with every one at 0 there is none to make room for: they stay, and say
+  // when they come back
+  if (!cards.some((q) => !zero.has(q) && !quotaSilent(q) && !away.has(q.provider) && !q.off)) zero.clear();
   let atZero = 0;
   // the sections in order: a vendor's accounts, or a run of balances
   const parts = [], groups = new Map();
@@ -17474,7 +17522,9 @@ function renderPanelQuota(lazy) {
   for (const part of parts) {
     if (part.bals) { panelFrom(box, part.bals[0]).append(panelBalances(part.bals)); continue; }
     const { name, qs } = part;
-    if (qs.every((q) => zero.has(q)) && (atZero += qs.length) && !panelZeroOpen) continue;
+    // one with nothing to show keeps no used up vendor in sight
+    const none = qs.filter((q) => zero.has(q)).length;
+    if (none && qs.every((q) => zero.has(q) || quotaSilent(q)) && (atZero += none) && !panelZeroOpen) continue;
     const g = el("div", "pq-group");
     g.dataset.provider = qs[0].provider;
     const head = el("div", "pq-gh");
@@ -17554,7 +17604,7 @@ function panelFirstOf(qs) {
 function panelFirstMenu(qs, f) {
   const b = el("button", "pq-count pq-pick");
   b.type = "button";
-  b.title = t("{n} accounts", { n: qs.length });
+  b.title = b._own = t("{n} accounts", { n: qs.length });
   b.setAttribute("aria-label", b.title);
   menuOf(b);
   b.append(el("span", "", String(qs.length)), svg(CHEV, 9, 1.8));
@@ -17672,6 +17722,12 @@ function panelQuotaCard(q, first = false) {
     const l = pqLine(quotaError(q.error, q), q, " err", q.error);
     card.append(l);
     quotaFixAt(q, l.firstChild);
+    return card;
+  }
+  // nothing told, or only windows left out (besideShown, page.js)
+  if (quotaSilent(q)) {
+    card.classList.add("norings");
+    card.append(pqLine(t("No allowance reported"), q));
     return card;
   }
   if (q.asOf) card.classList.add("stale");
@@ -18042,9 +18098,11 @@ function creditsFirst(q) {
 }
 const creditsSay = (q) => t(q.wallet ? "Use wallet balance:" : "Use credits:");
 
-// creditsRow: that say on an account's card, its switches beside it.
+// creditsRow: that say on an account's card, its switches beside it. Off
+// the cards when Settings takes it off (cardHide), it stays under the
+// account's ⋯; a wallet's switch is nowhere else, so its line stays
 function creditsRow(q, cls) {
-  if (!creditsKept(q)) return null;
+  if (!creditsKept(q) || !q.wallet && cls !== "acc-credits" && cardHide.includes("credits")) return null;
   const on = creditsOn(q);
   const row = el("div", cls + (on ? " on" : ""));
   const say = el("span", "ar-say");
@@ -18605,6 +18663,14 @@ function quotaWindows(sub) {
     return box;
   }
   if (sub.error) return failed();
+  // read, and nothing told, or only windows of models it doesn't serve
+  // (besideShown, page.js): said, as in the provider's row; not over the
+  // figures of a provider shown inside this card (drawBound)
+  if (!sub.windows?.length && !sub.made && !sub.bound) {
+    const e = el("div", "subscription-error", t("No allowance reported"));
+    e.append(quotaRefresh(sub));
+    return e;
+  }
   const windows = el("div", "quota-windows");
   for (const w of sub.windows) {
     const quota = el("div", "quota");
@@ -19456,9 +19522,11 @@ function applyPrefs(s, rate) {
     yuanProviders = yuan;
     costs = true;
   }
-  // the allowance cards' reset lines, with what they leave off (cardHide)
-  if (cardHide + "" !== (s.cardHide || []) + "") {
+  // the allowance cards' reset lines, with what they leave off (cardHide),
+  // and the columns the cards stand in
+  if (cardHide + "" !== (s.cardHide || []) + "" || cardColumns !== (s.cardColumns || 0)) {
     cardHide = s.cardHide || [];
+    cardColumns = s.cardColumns || 0;
     if (quotas) renderQuotas();
   }
   // and Requests' In, with or without the cache (inUncached)
@@ -19934,7 +20002,7 @@ function renderSettings() {
   const row = (name, sub, value, ...tools) => {
     const r = el("div", "row pref");
     const who = el("div", "who");
-    who.append(el("div", "name", name));
+    who.append(tEl("div", "name", name));
     if (sub) who.append(el("div", "sub", sub));
     const val = el("div", "val");
     if (value) val.append(el("code", "", value));
@@ -20129,13 +20197,14 @@ async function renderSync(v) {
   };
   const btn = (label, fn, cls = "text") => { const b = el("button", cls, label); b.onclick = fn; return b; };
   const toggle = (id) => () => { syncOpen = syncOpen === id ? "" : id; renderSync(); };
-  const parts = window.syncParts = (ps) => ps.map((p) => t({ providers: "providers", settings: "settings", profiles: "profiles", agents: "agents' models", library: "library", memory: "memory", usage: "usage", signins: "sign-ins", agentfiles: "agents' settings" }[p])).join(t(", "));
+  const parts = window.syncParts = (ps) => ps.map((p) => t({ providers: "providers", settings: "settings", profiles: "profiles", agents: "agents' models", library: "library", memory: "memory", usage: "usage", signins: "sign-ins", agentfiles: "agents' settings", artifacts: "Artifacts" }[p])).join(t(", "));
 
   // off: what it would keep the same, from the view's toggles (none: all on)
   const goes = ["settings", "profiles", "agents", "library", "memory"].filter((p) => v[p] !== false);
   if (v.usage) goes.push("usage");
   if (v.signIns) goes.push("signins");
   if (v.agentFiles) goes.push("agentfiles");
+  if (v.artifacts) goes.push("artifacts");
   const provs = v.providers === false ? [] : [t(v.keys === false ? "providers without their API keys" : "providers with their API keys")];
   let line = t("Keeps {parts} the same on every computer", { parts: [...provs, parts(goes)].filter(Boolean).join(t(", ")) });
   const s3 = v.on && v.kind === "s3";
@@ -20157,6 +20226,7 @@ async function renderSync(v) {
     ? [btn(t("Sync now"), async (e) => { e.target.classList.add("busy"); renderSync(await api("davsync/now", {}).catch((x) => ({ ...v, error: x.message }))); }),
        btn(t(syncOpen === "dav" ? "Close" : "Edit"), toggle("dav"))]
     : [btn(t(syncOpen === "dav" ? "Close" : "Set up"), toggle("dav"))]));
+  if (!v.on) sub._own = line;
   if (v.error) sub.classList.add("bad", "wraps");
   if (v.on) sub.classList.add("say");
   // usage not shared: its own red line (#1259)
@@ -20945,7 +21015,7 @@ function codexMenuPick(opts, label, key, field) { $("#" + key + "Pick").replaceC
 // saved, where it still is (a Settings page drawn again has its own)
 function codexMenuBtn(opts, label, key, field, v = prefs?.[key]) {
   const cur = opts.find((o) => o.v === v) || opts[0], b = condButton(label);
-  b.append(t(cur.name)), menuOf(b);
+  b.append(b._own = t(cur.name)), menuOf(b);
   b.onclick = (e) => { e.stopPropagation(); if (b.classList.contains("open")) return closeProtoMenu();
     openProtoMenu(b, opts, cur.v, (x) => x !== cur.v && prefWrite(api("settings/" + key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()), { [field]: x })).then(() => b.replaceWith(codexMenuBtn(opts, label, key, field))), label, "sess-menu");
   };
@@ -21018,7 +21088,7 @@ function renderCodexSubagentModel() {
 function segRow(id, name, sub, items, cur, pick, cls = "sub wraps") {
   const r = el("div", "row pref"), who = el("div", "who"), val = el("div", "val");
   r.id = id;
-  who.append(el("div", "name", name), el("div", cls, sub));
+  who.append(tEl("div", "name", name), el("div", cls, sub));
   val.append(segs(items, cur, pick));
   r.append(who, val);
   return r;
@@ -21577,7 +21647,7 @@ function prefsKeep(s) {
     replyModel: s.replyModel || "", noLoopGuard: !!s.noLoopGuard, claudeLeanPrompt: !!s.claudeLeanPrompt, claudeNoExtraUsage: !!s.claudeNoExtraUsage, claudeRegionHold: !!s.claudeRegionHold, claudeWaysOut: s.claudeWaysOut || [], claudePrintMode: !!s.claudePrintMode, refusalRetries: s.refusalRetries ?? null, retryAfterCap: s.retryAfterCap ?? null, keepHeldAfter: s.keepHeldAfter ?? null, retryCount: s.retryCount ?? null, retryCodes: s.retryCodes || "", passCodes: s.passCodes || "",
     noUpdatePill: !!s.noUpdatePill, whatsNew: s.whatsNew || "", noWhatsNew: !!s.noWhatsNew, noAutoUpdate: !!s.noAutoUpdate, updateEvery: s.updateEvery || 360, autoRestart: !!s.autoRestart, noAutoDownload: !!s.noAutoDownload, updateChannel: s.updateChannel || "",
     trayUsage: s.trayUsage || "", trayUsageEvery: s.trayUsageEvery || 3, trayNoLogos: !!s.trayNoLogos, trayAnthropicMark: !!s.trayAnthropicMark, trayNoBird: !!s.trayNoBird, trayNoNumber: !!s.trayNoNumber, trayNoActivity: !!s.trayNoActivity, trayPace: !!s.trayPace, trayNoCost: !!s.trayNoCost, trayWindows: s.trayWindows || {}, vision: s.vision || "", visionEffort: s.visionEffort || "", searcherEffort: s.searcherEffort || "", imageGen: s.imageGen || "", videoGen: s.videoGen || "", speechToText: s.speechToText || "", textToSpeech: s.textToSpeech || "", imageTimeout: s.imageTimeout || 0, classifyTimeout: s.classifyTimeout || 0, searcher: s.searcher || "", searchFirst: s.searchFirst || "", currency: s.currency || "usd", totalCurrency: s.totalCurrency || "", trayCurrency: s.trayCurrency || "",
-    chineseUnits: !!s.chineseUnits, inUncached: !!s.inUncached, cardHide: s.cardHide || [], dayStart: s.dayStart || 0, usageAlert: s.usageAlert || 0, balanceAlert: s.balanceAlert || 0, resetReminder: s.resetReminder || 0,
+    chineseUnits: !!s.chineseUnits, inUncached: !!s.inUncached, cardHide: s.cardHide || [], cardColumns: s.cardColumns || 0, dayStart: s.dayStart || 0, usageAlert: s.usageAlert || 0, balanceAlert: s.balanceAlert || 0, resetReminder: s.resetReminder || 0,
     turnDoneAlert: s.turnDoneAlert || 0, maskAlert: !!s.maskAlert };
 }
 
@@ -21598,6 +21668,7 @@ function savePrefs(body) {
       // reads a check-in at 09:00 in UTC+8 at 09:00 there (plugins#1346)
       prefs = await api("settings", { ...prefsKeep(prefs), ...change, clockZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
       if (state) state.settings = prefs;
+      await wordsFor(prefs.lang); // a language just picked
     } catch (e) {
       failed = true;
       statusErr(e);
@@ -22051,6 +22122,19 @@ for (const v of document.querySelectorAll(".view")) {
 addEventListener("scroll", () => import("./scrollends.js"), { capture: true, passive: true, once: true });
 
 let settingsLoad = Promise.resolve(); // show()'s read of Settings, for openSettingsAt
+// WebKit keeps the style of every element of a page each time the page is
+// shown, and lets none go until a style sheet changes: 1 to 2 MB a switch,
+// for as long as the window lives. A rule nothing matches, put in and taken
+// out once the page rests after some switches, lets them go (~13 ms). What
+// moves on it goes on.
+let switches = 0, stylesRest, spareSheet;
+function letStylesGo() {
+  switches = 0;
+  spareSheet ||= document.head.appendChild(document.createElement("style")).sheet;
+  spareSheet.insertRule("magpie-none{}", 0);
+  spareSheet.deleteRule(0);
+  document.body.offsetWidth; // now: a page out of sight never draws
+}
 async function show(v) {
   const jump = jumpNext;
   jumpNext = false;
@@ -22102,6 +22186,8 @@ async function show(v) {
   if (v === "settings") $("#prefs").setAttribute("aria-current", "page"); else $("#prefs").removeAttribute("aria-current");
   navSubs();
   for (const id of ["agents", "providers", "plugins", "settings", ...magpie.pages()]) $("#view-" + id).hidden = v !== id;
+  clearTimeout(stylesRest);
+  if (++switches >= 8) stylesRest = setTimeout(letStylesGo, 2e3);
   // the room in the title bar, on the page's head too (app.js tools)
   if (mode === "window" && sideNav()) self.sideTools?.();
   // back to where the reader was in it, and again once it has what it loads
@@ -23359,6 +23445,7 @@ window.noteAccounts = noteAccounts;
       const name = !m[0].includes("@"), end = m.index + m[0].length;
       if (name && ((WORD.test(m[0][0]) && joined(s, m.index - 1, -1)) || (WORD.test(m[0].at(-1)) && joined(s, end, 1)))) continue;
       if (name && [...m[0]].length < 2 && inWord(s, m.index, end)) continue;
+      if (window.magpieSays?.(s, m.index, m[0], at)) continue; // magpie's own word there
       yield m;
     }
   }
@@ -23397,7 +23484,7 @@ window.noteAccounts = noteAccounts;
     return { k, c, on: c === "1", btns: mode === "panel" ? [] : bs.map((b) => $(b)).filter(Boolean) };
   });
   const cur = () => sw[0];
-  let masked = false;
+  let masked = false, ownWords;
   const page = (() => {
     const view = document.body;
     const tipWrote = new WeakMap(); // an element → the tooltip it was given here
@@ -23480,6 +23567,9 @@ window.noteAccounts = noteAccounts;
         providerWordsRead = true;
         api("providers?last=1").then((s) => s || api("providers")).then(() => { if (masked && providerWords.size) page(true); }).catch(() => {});
       }
+      // what tells magpie's own words from the names (ownwords.js), till
+      // then every one found hides: the page masked again once it is in
+      if (on && !window.magpieSays) ownWords ??= import("./ownwords.js").then(() => window.hideAccounts.again(), () => { ownWords = null; });
       // a name learnt since it was masked: hidden afresh
       if (on) { watch.disconnect(); unmask(); mask(); watch.observe(view, OBS); }
       else { watch.disconnect(); unmask(); }

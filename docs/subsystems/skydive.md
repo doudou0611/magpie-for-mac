@@ -277,6 +277,18 @@ help it: one that writes down what is said, and the Mac's own voice.
   the gateway's own `/v1/audio/transcriptions`, as a request of the same client
   (`skydive_voice.go`). So **what is said goes to that model's provider**, and
   is counted and limited there. Silence is sent to nobody.
+- **It is written down in the user's language** (`skydive_speech.go`). A
+  transcription model takes a few words of Chinese for Korean or Japanese
+  (#11427), and one that is told a language writes that one whatever is
+  spoken. So the offer says which languages the user has magpie and the Mac in
+  (`session.speech.known`, never told to ChatGPT), a piece is first asked for
+  with none, and only what comes back in Chinese, Japanese or Korean when
+  theirs is another of the three is asked for once more, in theirs. A second
+  answer that is no better leaves the first
+  (`TestSkydiveHeardInTheirLanguage`). Someone whose Mac says nothing of the
+  language they speak chooses it under Advanced (`session.speech.language`):
+  it is then sent with every piece, unless the model refuses it
+  (`TestSkydiveLanguageRefused`).
 - **The words go the way typed ones go**, masked as those are. They stop the
   ask the model is at, so what is said while it works is heeded at once
   (`driver.Hear`). The client is told them (`input.audio.transcribed`) and
@@ -564,6 +576,13 @@ and a change in Settings ends the wait of that read (`skydiveDesk.looked`,
   (`TestSkydiveDark`).
 - With less transparency asked of macOS the ground is solid, with more contrast
   there is also a line round it.
+- An input method draws its candidates over the window typed into when the text
+  system has that window's level (`kTSMDocumentWindowLevelPropertyTag`). AppKit
+  gets it from the view's `windowLevel`, which `NSTextView` has and `WKWebView`
+  doesn't, so they were drawn under this window and the quick panel, both at a
+  menu bar extra's level. `sayInputLevel` gives every page of magpie's that
+  answer before either is made (#11305, `TestSkydiveWindowGround`,
+  `TestPanelJoinsFullScreenSpaces`).
 
 It is one row with a field, and at the row's end only what can be done now:
 Send for words, Stop at work, and to go on after a stop. A state of a few words
@@ -572,6 +591,17 @@ answer, a question and what went wrong have a line of their own, for the field
 has no room for them, and can be read while the user types. The line is read
 out in either case (`line` in `window.js`). Six languages have to fit the
 field beside its widest row (`skydive-window.test.cjs`).
+
+An answer is another model's last words (the label of `computer.turn.finished`).
+ChatGPT's own model sends no words with a task's end, so there is none to show
+for it. An answer keeps its line breaks, can be marked and copied, and takes
+ten lines and a half at most: past that it scrolls, by the keyboard too, and
+the half line shows that there is more. A screen less than 768 points high has
+six lines and a half of it, so that six lines being typed over it fit too, at
+the largest text size. No timer takes it away. It stays while the user types,
+for it can end with a question, and when the session ends by itself for want of
+work. It goes when the next words are sent or said, or the next task starts
+(`reply` in `window.js`).
 
 While the user speaks, rings go out from the microphone's button, the farther
 and the clearer the louder they are; with less motion its ground answers

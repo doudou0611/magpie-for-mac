@@ -817,12 +817,6 @@ body.panel .rt-found { border-radius: 10px; }
 .rt-act:not(.act) > .fix { height: 18px; align-items: center; }
 /* what the reader has to do has a line of its own, its words in full */
 .rt-act.act > .fix { grid-column: 1 / -1; grid-row: auto; flex-wrap: wrap; white-space: normal; }
-@media (max-width: 599px) {
-  /* on a phone the red words say why in full too, on the next line if
-     they must: they were cut at the column's edge */
-  .rt-act.act .tally { flex-wrap: wrap; white-space: normal; }
-  .rt-act.act .tally > span { flex: 0 1 auto; min-width: 0; }
-}
 .rt-act .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rt-act .nm b { font-weight: calc(560 + var(--ui-shift, 0)); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .rt-act .nm span { color: var(--muted); white-space: nowrap; }
@@ -869,9 +863,10 @@ body.panel .rt-found { border-radius: 10px; }
 /* rows too narrow for a bar beside what is used (slim, set by
    client.js): the figures alone */
 .rt-acts:where(.slim) .wq .b { display: none; }
-.rt-act .tally { display: flex; gap: 0 10px; min-width: 0; overflow: var(--line-clip, hidden); white-space: nowrap; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.rt-act .tally > span { flex: none; }
-.rt-act .tally > span:last-child { flex: 0 1 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
+/* in full, on the next line if it must: why requests failed was cut at the
+   column's edge, with no way to read the rest (cxzlw on Discord) */
+.rt-act .tally { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.rt-act .tally > span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: keep-all; } /* 限流 stays one word */
 /* with a line of its own, how it fares is on hover; one to fix says it */
 .rt-act.said > .tally { display: none; }
 .rt-act.act .tally .bad { color: var(--red); }
@@ -1478,6 +1473,7 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
 }
 .rt-cond:hover { color: var(--fg); border-color: var(--muted); }
 .rt-cond.on { border-style: solid; color: var(--fg); background: var(--card-2); }
+.rt-cond.none { border-style: dashed; color: var(--muted); background: transparent; }
 /* a chip in a Settings row too, where .row .ic makes icons 18–22px (duanckham on X) */
 .rt-cond .ic, .row .rt-cond .ic, body.window .row .rt-cond .ic { width: 14px; height: 14px; flex: none; }
 .rt-cond > span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
@@ -1710,8 +1706,8 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .rt-gimport-text:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .rt-gimport .acts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .rt-gimport-done { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); }
-.rt-gimport-missing, .rt-gimport-note { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
-.rt-gimport-missing { color: var(--danger, #d66); }
+.rt-gimport-missing, .rt-gimport-empty, .rt-gimport-note { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.rt-gimport-empty { color: var(--danger, #d66); }
 /* smart create (smartBox): words in, a draft played, then Allow and create */
 .rt-gsmart { gap: 10px; position: relative; }
 .rt-gsmart-text { font-family: inherit; font-size: 13px; min-height: 64px; transition: opacity .2s ease; }
@@ -1781,6 +1777,8 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gplan-list li .dot.pinned { border-color: transparent; background: none; }
 .rt-gplan-list .dot.pinned > svg { width: 12px; height: 12px; }
 .rt-gplan-list .bar + em { margin-left: 0; }
+/* images, speech and the like: a long name is cut before what its row says */
+.rt-gplan-list.media em { flex: none; max-width: 75%; }
 .rt-gplan > .hint { margin-top: 6px; }
 @media (max-width: 520px) {
   .rt-gplan-list .bar { display: none; }
@@ -1845,6 +1843,9 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gimp-m .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
 .rt-gimp-m.out .dot { background: var(--faint); }
 .rt-gimp-m .from { flex-shrink: 4; min-width: 0; max-width: 45%; color: var(--muted); font-family: var(--code-font, var(--code)); font-size: 11.5px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+.rt-gimp-list .rt-ghist-row:first-child { border-top: 0; }
+.rt-gimp-list .rt-ghist-row .minus { color: var(--muted); text-decoration-color: currentColor; }
+.rt-gimp-list .rt-ghist-row .plus { color: var(--fg); }
 .rt-gimp-m .to-arrow { color: var(--muted); flex: none; }
 .rt-gimp-m .to.none, .rt-gimp-m.out .rt-gimp-pick { color: var(--muted); }
 .rt-gimp-pick { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
@@ -1972,6 +1973,9 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
    which would push its name off the node's centre */
 .rt-gf .rt-src b::before { content: none; }
 .rt-gf-rows { position: relative; z-index: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+/* its dashes move 15 times a second, as the page's own do (slowTick): each
+   step is a frame of the whole window */
+.rt-gf .rt-wires path.live { animation-timing-function: steps(11); }
 .rt-gf-rows li { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 6px; padding: 7px 8px 7px 9px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; transition: border-color .2s ease, background-color .2s ease, opacity .3s ease; }
 .rt-gf:not(.sim) .rt-gf-rows li { cursor: pointer; }
 .rt-gf-rows .no { width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-style: normal; font-size: 10.5px; font-weight: calc(560 + var(--ui-shift, 0)); color: var(--muted); font-variant-numeric: tabular-nums; transition: background-color .2s ease, color .2s ease, border-color .2s ease; }
@@ -2032,7 +2036,17 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-group .mem.rt-gupdate > .acts { flex: none; min-width: 0; display: flex; gap: 4px; }
 .rt-gupdate .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
 .rt-gupdate button { padding: 0 4px; font-size: 12px; white-space: nowrap; flex: none; }
-/* Share…: its link, and what goes out */
+/* Share…: its link, and what goes out; over its buttons, that another
+   computer shared a newer version */
+.rt-gshare-newer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 10px; font-size: 12px; }
+.rt-gshare-newer[hidden] { display: none; }
+.rt-gshare-newer > span:first-child { flex: 0 1 auto; min-width: min(12em, 100%); }
+.rt-gshare-newer > .acts { flex: none; display: flex; gap: 4px; }
+.rt-gshare-newer .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
+.rt-gshare-newer button { padding: 0 4px; font-size: 12px; white-space: nowrap; }
+/* one under the other: beside the text over it the JSON was cut off */
+.rt-gshare details.advanced .inner > * { grid-column: 1 / -1; }
+.rt-gshare-copies { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .rt-gshare-link { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rt-gshare-link code { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 .rt-gshare-json { max-height: 220px; margin: 6px 0; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: var(--card); font-size: 11px; line-height: 1.4; white-space: pre; }
@@ -2057,8 +2071,11 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-acts-foot button.text:hover { color: var(--fg); }
 .rt-acts-foot button.text[hidden] { display: none; }
 /* the share sheet's words: the window's own font, across the field */
-.rt-gshare input:not([type]), .rt-gshare textarea { width: 100%; box-sizing: border-box; }
-.rt-gshare textarea { font: inherit; resize: vertical; }
+.rt-gshare textarea { width: 100%; box-sizing: border-box; padding: 5px 9px; font: inherit; font-size: 12.5px; resize: vertical; }
+/* its name stands level with its first line, as beside a one-line field: a
+   text box gives its last line to line up with */
+.rt-gshare label:has(+ div > textarea) { align-self: start; padding-top: 6px; }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { body.web .rt-gshare label:has(+ div > textarea) { padding-top: 0; } }
 
 /* ---- what the routing groups saved (saved.js) -------------------------- */
 /* one quiet figure in large type, green only where it says less: at the

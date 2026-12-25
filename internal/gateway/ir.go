@@ -335,6 +335,17 @@ type Request struct {
 	// machine where it didn't take an image (ok123now on X): its run is
 	// claude -p, with the interactive mode on all the same
 	unpasted bool
+	// refusedThrough, for the Claude bridge, is how many of Messages there
+	// are up to and with the last one the interactive mode is known not to
+	// have taken, 0 for none (refusedMessages); sentAs is the last one's
+	// mark from before its images were downloaded, nil when none was
+	refusedThrough int
+	sentAs         *messageMark
+	// begun, for the Claude bridge, is the stream the client already has
+	// open, with nothing but the reply's start and keepalives in it, when
+	// the interactive mode's refusal of the turn's message came: the turn
+	// asked again as claude -p is answered in it
+	begun *begunReply
 	// newerClaude, for the Claude bridge, is the Claude Code this request's
 	// run is started with in place of the ordinary one, "" for that one:
 	// its model is one Anthropic refused the ordinary one as too old for
@@ -343,8 +354,9 @@ type Request struct {
 	// guardPrint: the run is claude -p for auto mode's check, which the
 	// newer Claude Code gives back only there (guardPrintCode)
 	guardPrint bool
-	// redone: the turn was asked before, and refused (serveSubscriptionAs's
-	// redo); it is asked no third time
+	// redone: the turn was asked before, and refused (askedAgain); it is
+	// asked no third time, but as claude -p for a message the interactive
+	// mode of the newer Claude Code didn't take (redoable)
 	redone bool
 	// tooOld is what becomes of a turn refused as made by too old a Claude
 	// Code, its error said as msg: asked again, else the status and words
@@ -742,6 +754,9 @@ type Event struct {
 	// said it (streamErrorCode, #9421). Code stays a refusal's: a translated
 	// reply with a Code is not continued, nor booked by its Status
 	VendorCode string
+	// ErrType: for KError, what the upstream called the error
+	// (provider.ErrorType), for the usage row to say
+	ErrType string
 	// tooOld: for KError, Anthropic refused the request for the Claude Code
 	// it came from (claude_newer.go)
 	tooOld *claudeTooOld
@@ -1042,6 +1057,7 @@ type collector struct {
 	errCode   string
 	errSaid   json.RawMessage
 	errVendor string // the vendor's own code (Event.VendorCode)
+	errType   string // what it called the error (Event.ErrType)
 	errResets time.Time
 	errTooOld *claudeTooOld
 }
@@ -1168,7 +1184,7 @@ func (c *collector) add(ev Event) {
 		}
 	case KError:
 		c.err, c.errStatus, c.errCode, c.errSaid, c.errResets = ev.Text, ev.Status, ev.Code, ev.Said, ev.Resets
-		c.errVendor, c.errTooOld = ev.VendorCode, ev.tooOld
+		c.errVendor, c.errType, c.errTooOld = ev.VendorCode, ev.ErrType, ev.tooOld
 	case KSearch:
 		c.closeTool()
 		c.res.Parts = append(c.res.Parts, Part{Kind: Search, Text: ev.Text, Hits: ev.Hits})

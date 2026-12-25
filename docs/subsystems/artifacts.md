@@ -25,6 +25,11 @@ The `artifacts` folder in magpie's config folder
 - `<id>/v<N>/` holds version N whole: the page as `index.html` beside the
   files it uses, by the relative path the page references. A version is
   written into a folder of its own and never changed after.
+- `<id>/lan.json` is the page's link [on the local
+  network](#on-the-local-network), there only while it is shared so.
+  `.lan.json`, beside the artifacts, lists which have one and the port they
+  are served on. It shares nothing by itself, and is made again from the
+  folders when it can't be read and as the gateway starts.
 
 Rules:
 
@@ -74,8 +79,33 @@ Rules:
   published in the same millisecond were ordered by their random ids, and
   the list was a coin toss; the CLI's list with it, #7757). Two in one
   instant (two processes, or artifacts published before this) go by id.
-- `Delete` takes the shared link down first ([Sharing](#sharing)), then
-  the folder with every version.
+- `Delete` takes the shared link down first ([Sharing](#sharing)), the
+  one on the local network with it, then the folder with every version.
+- With Sync's Artifacts on, a page is on several computers
+  ([`carry.go`](../../internal/artifact/carry.go),
+  [Sync and backup](sync-backup.md)). `<id>/sync.json` is its line of
+  versions, `<id>/sync/<print>.json` what each is, and `.carry.json` what is
+  known of the pages removed and of the addresses given up.
+- An address can then become another computer's page: two computers published
+  the same page without seeing each other, and theirs keeps it (`MovePage`).
+  This computer's page gets another address, whole: its folder is renamed, so
+  all that is kept for a page has to be in it, or go along through
+  `OnMovePage`. It waits while an agent works for the page or someone is on a
+  call with it. A tab open at the old address reaches nothing of the page that
+  came (`addressOf` is in its token), and an agent that had published there is
+  told once where its page is, and has to read the one there now before it
+  publishes over it
+  ([`artifacts_moved.go`](../../internal/gateway/artifacts_moved.go)). Its
+  link on the local network goes with it, a guest's open view included, and
+  opens nothing of the page that came (`lanMoved`). What the viewer had
+  allowed the page there isn't allowed the one that came: their browser keeps
+  its answers by the address, so from the move on those are kept by another
+  name (`KeptAs`), and the page that moved is asked about again at its new
+  address.
+- A page removed on another computer is archived here instead of deleted when
+  this computer has something of its own for it (`PageAway`): data, comments,
+  a visitor's included, a shared link, or a link on the local network, which
+  stops.
 
 ## The MCP server
 
@@ -465,7 +495,8 @@ Declaring:
   icon, the badge and the icon it gave the Dock) ends when the artifact is
   deleted or a minute after its last tab closes, and commands and shortcuts
   when the tier that gave them is taken back, by this magpie or another
-  (`watch` in `artifacts_desktop_kept.go`). There is one Dock: a page takes
+  (`watch` in `artifacts_desktop_kept.go`). Commands also end with the magpie
+  that runs them (`endDesktopCommands`). There is one Dock: a page takes
   off it only what it put there. What any page may have the system draw is
   bounded and paced (`artifacts_desktop_bounds.go`): a menu's items, depth
   and labels, the tray's texts, the badge, how often a menu opens or a
@@ -885,7 +916,12 @@ Sending to the agent:
   failed (`atWork` in atwork.go). So does one this magpie wrote and has no
   more, as when its end couldn't be saved on a full disk (`RunHere`). A run
   an older magpie wrote says no owner, and is believed for 25 minutes, a
-  little longer than a run may take.
+  little longer than a run may take. A run saves its end before its magpie
+  lets go of it, so one that ended between a read of the file and the look
+  for it isn't lost (#11343): what looks lost is read again, and only what
+  still reads the same is (`sure`, for threads, visitors' threads and
+  sessions alike). A waiting thread that is stopped is still had until its
+  file says so (`sends.off`).
 - Not on usemagpie.ai: a shared copy has no shell and `comments`
   resolves null, whether or not its link takes comments ([Comments on a
   link](#comments-on-a-link)).
@@ -1047,6 +1083,8 @@ served only in the shell.
   `allowed`, and the gateway runs nothing outside it
   (`pageMCPAllowed.covers`), so a later version that adds tools,
   resources or prompts, or names another artifact, is asked about again.
+  `artifact` is what that page's own answers are kept by (`KeptAs`; the list
+  says it as `kept`), so a yes ends when its address becomes another page's.
   A plain `granted` from before counts for the tools of a Library server
   and is rewritten with the manifest of the day it is next read. The first
   `callTool` on a server not asked about yet asks "Let “name” use
@@ -1276,14 +1314,19 @@ agent's name as the Agents page says it, and `POST /api/artifacts/delete`
 deletes one; one gone already is gone as asked
 ([internal/gui/artifacts.go](../../internal/gui/artifacts.go)).
 
-A row says the title, who made it, when, how many versions it has, and
-"Shared" when it is. A click opens the newest in the browser. Its menu
+A row says the title, "Shared" and "Shared on local network" when it is, who
+made it, when, and how many versions it has. A click opens the newest in the browser. Its menu
 copies the link, lists Earlier versions (when it has any) in the app's
-menu to open one, installs it as an app ([Install as app](#install-as-app)), shares it after asking (`Share…`, then the shared link
+menu to open one, each with who made it, when, and its size (the page and
+its files together; one without a recorded size says none), installs it as an app ([Install as app](#install-as-app)), shares it (`Share…`, a sheet
+with a row for the internet and one for the
+[local network](#on-the-local-network), each with its link and its own stop; a new link
 is copied) or copies the shared link and stops sharing it, and deletes it
 after asking. `POST /api/artifacts/share {id}` answers `{url, version}`
-and `POST /api/artifacts/unshare {id}` takes the link down; the list
-carries `shared` and `sharedVersion`. A shared link is copied as it is
+and `POST /api/artifacts/unshare {id}` takes the link down;
+`POST /api/artifacts/lan {id, on?}` answers the link on the local network
+(`LANState`), with `on` sharing or stopping first. The list
+carries `shared` and `sharedVersion`, and `lan`. A shared link is copied as it is
 sent to someone, here, from the viewer's invite menu and as a 1-time
 link the owner makes on the shared page (site/shares.js): the page's title,
 a space and the address on one line (`titled`), the address alone for a
@@ -1339,7 +1382,8 @@ hidden (`panelArtBack`, drawn with Get started's row by navpages.js;
 `magpie artifacts` does the same in a terminal
 ([internal/cli/artifacts_cli.go](../../internal/cli/artifacts_cli.go)):
 the list (`--json` with every version's address, and `shared`),
-`open <id>[@<n>]`, `share <id>`, `unshare <id>`, and `delete <id>`, which
+`open <id>[@<n>]`, `share <id>`, `unshare <id>` (each with `--lan` for the
+local network), and `delete <id>`, which
 takes every version; share, unshare and delete refuse an `@<n>`. Each takes
 an id or an address.
 
@@ -1443,9 +1487,21 @@ The user shares an artifact from Work › Artifacts or `magpie artifacts
 share`, or asks an agent to, which calls `share_artifact`. Its
 description and the server's instructions say to share or stop sharing
 only when the user asks, and what goes public (the page, its files and
-assets, and a db page's data). Publish never shares. A shared artifact
+assets, and a db page's data). Publish never shares. An agent shares on
+usemagpie.ai only; the user can also share a page
+[on the local network](#on-the-local-network), which sends it nowhere. A shared artifact
 opens for anyone with its link on magpieusercontent.com ([internal/artifact/share.go](../../internal/artifact/share.go),
 [site/shares.js](../../site/shares.js)).
+
+A page's server code, an endpoint's handler or a server's reducers, stays on
+the computer ([internal/artifact/servercode.go](../../internal/artifact/servercode.go)).
+magpie leaves it out of what it sends, and sends the capability naming the
+file as its `entry`: an entry that isn't in a copy is how an import knows
+(`CodeStayed`). The site serves no such file and leaves it out of the bundle
+([site/servercode.js](../../site/servercode.js); `TestServerCodeIsTheSites`
+fails when the two name different files). A page that declares neither
+capability may have an `endpoints.js` of its own; a name that starts with
+`_` never is the page's.
 
 The site:
 
@@ -1799,6 +1855,115 @@ usemagpie.ai, so its visitors use it together
   hash, which the link's page trades for an owner key its browser
   keeps.
 
+### On the local network
+
+GeorgeGogoC on X asked to show a page to colleagues without putting it on
+a public site. The share sheet in Work › Artifacts, the viewer's invite
+menu and `magpie artifacts share <id> --lan` share one on the local
+network: a guest there opens it from this computer, reads the comments and
+writes one, and nothing goes to usemagpie.ai. Either place has its own
+link and its own stop; stopping one leaves the other.
+[lan.go](../../internal/artifact/lan.go) holds which pages are shared,
+[lanserve.go](../../internal/artifact/lanserve.go) serves them and
+[lancomments.go](../../internal/artifact/lancomments.go) takes the
+comments.
+
+The listener:
+
+- It is apart from the gateway's, with a port of its own (3428, or the next
+  free one), open only while a page is shared, at this computer's private IPv4
+  addresses only (`pickLAN`), on a network a page was shared on: never
+  loopback, nor all of them at once, nor a public or link-local one,
+  Tailscale's, or a bridge to this computer's own containers and virtual
+  machines. A VPN that gives this computer a private address is a network like
+  another. The gateway's own "Share on local network" switch has no part in it.
+  `KeepLAN` runs it in the magpie whose gateway serves. Any process's change to
+  a page's lan.json counts from the next request, as each request reads it, and
+  opens or closes the port within `lanTick`.
+- `lanAllowed` judges a request by the connection it came on: to an
+  address the pages are served at, from a private address or this computer,
+  with a `Host` that is that address and port (a page that points its own
+  name here is refused), no header a proxy or tunnel adds, and no `Origin`
+  but the view's own (`null` too for a page's files, which the sandboxed page
+  reads). A write must have the view's `Origin` and be JSON.
+- It knows `/<token>/` (the view), `/<token>/now`, `/<token>/comments`,
+  `/<token>/name`, `/p/<key>/<version>/…` (the page and its files) and
+  `/_blob/<id>` (its assets). Everything else, a page no longer shared and a
+  request that isn't allowed get one and the same 404, and the connection is
+  closed. It takes no gateway key, no cookie but its own, and does nothing on
+  their word.
+- At most 256 connections, 32 from one computer. A view asks `now` every few
+  seconds instead of holding a stream open. What is made ready in memory, a
+  page's text or the comments, is limited in size (`MaxPage`), made once for
+  everyone who asks meanwhile
+  ([lantexts.go](../../internal/artifact/lantexts.go)) and sent within one
+  deadline that goes by its size (`lanAnswerIn`). While there is no room for
+  one more, a request waits its turn and then gets a 503.
+
+The link:
+
+- `http://<address>:<port>/<token>/`: 160 random bits, new each time the
+  page is shared, and neither the artifact's id nor its page token. It is
+  plain http, so someone who can read the network's traffic reads the page.
+  Every answer has `Referrer-Policy: no-referrer` and `Cache-Control:
+  no-store`, and nothing logs the token: not the server's own errors, a
+  trace or a usage row. The page itself is given a key made from it, which
+  opens the page's files and can't comment.
+- A page is shared on the networks this computer is on at that moment
+  (`LANShare.Nets`, each a range of addresses such as 192.168.1.0/24), and
+  is opened on those alone. On another network the link is shown no more
+  (`LANState.Away`): the sheet and the invite menu say so, and "Share on
+  this network" shares the page there with a new link. Back on its network
+  the old link opens again by itself. A different network with the same range
+  of addresses counts as the same one.
+- The link follows this computer's address there: it is built as it is shown.
+  With several networks there is a link for each, the one the internet is
+  reached by first. When another program has taken the port the link was
+  sent with, the next free one is used and the user is told the old link
+  doesn't open (`LANState.Was`). A container, or a computer with no private
+  address, can't share so, and says why (`LANCant`).
+- It shows the newest version, as the site's does; one that a guest's
+  comment asked an agent for waits for the user's "Update link", its title
+  too.
+
+What a guest gets:
+
+- The page in a sandboxed frame of its own origin, its files, its assets and
+  the bundled libraries its text names. The page's server code, an endpoint's
+  handler or a server's reducers, is never served (`serverCode`). `comments`
+  is the one capability that works; `db`, `mcp`, `files`, `sample`, `room`,
+  `call`, `endpoints` and the rest are null as in a copy on usemagpie.ai, and
+  the view says the page does more on its owner's computer. No other artifact,
+  list, setting, path or name of the owner or the computer is told: a stopped
+  page and one that never was look the same.
+- To write a comment a guest gives a name, kept in a cookie the listener
+  signs (`magpie-lan-guest`, HttpOnly, SameSite=Strict, the link's path).
+  The comments are the site's visitors' (`visitors.json`, under the link's
+  own id), so the owner sees them marked 「访客」/Visitor, and an agent gets
+  them as a stranger's words ([Comments on a link](#comments-on-a-link)).
+  A guest changes only their own. Text is at most 2,000 characters, a name
+  40, a page 1,000 comments, a guest 200, one address 500 (a family's or an
+  office's behind one router together; `visitors.json` keeps a mark of the
+  address, not the address), and one computer writes 300 an hour.
+
+Stopping:
+
+- `UnshareLAN` removes the page's lan.json: from its next request a view
+  gets the 404 and shows nothing more, and an answer under way is cut within
+  `lanRecheck`. With nothing shared the port answers that alone for
+  `lanLast`, so an open view hears it, then every connection is closed and
+  the port with them. The page on this computer, and what guests wrote, stay.
+- An answer looks whether its page is still shared before its first byte
+  too: it was found by the link and is read by the page's id, which another
+  computer's page may have got in between.
+- Sync sends nothing of lan.json, and the file names the computer it was
+  written on (`Computer`), so a config folder copied to another shares
+  nothing there. After a restart a page is shared again only if it was left
+  so.
+
+macOS and Windows may ask before others can reach the port. The sheet says
+so in one line, there only.
+
 ## Viewer Shell Controls, Work › Artifacts Organization & Offline Libraries
 
 - **Viewer Shell management API (`POST /a/<ref>/_api/shell`)**:
@@ -1843,9 +2008,9 @@ usemagpie.ai, so its visitors use it together
     reopenable onboarding Guide toggle.
 - **Offline bundled libraries (`GET /a/_libs/{name}`,
   `internal/artifact/libs.go`)**:
-  - Serves the upstream builds of Chart.js, Grid.js, Mermaid and Marked
-    (`chart.js`, `grid.js`, `mermaid.js`, `marked.js`, kept gzipped), web
-    fonts, and `manifest.json` with CORS and `nosniff`, plus optional local
+  - Serves the upstream builds of Chart.js, Grid.js, Mermaid, Pele and
+    Marked (`chart.js`, `grid.js`, `mermaid.js`, `pele.js`, `marked.js`, kept
+    gzipped), web fonts, and `manifest.json` with CORS and `nosniff`, plus optional local
     disk overrides placed in `~/.magpie/artifacts/_libs/`.
   - `marked.js` is served with `internal/artifact/marked_safe.js` after it.
     Marked itself passes raw HTML and `javascript:` links through and leaves
@@ -1854,6 +2019,29 @@ usemagpie.ai, so its visitors use it together
     guard writes raw HTML as text (bare tags such as `<br>` aside) and drops
     such links, in every `Renderer` and `Marked` a page makes. A page's own
     renderer method answers for itself, and so does a `marked.js` in `_libs/`.
+  - `pele.js` is [Pele](https://github.com/obsidianmd/pele)'s
+    `dist/pele.global.js` as published: a second renderer of Mermaid's
+    diagram text, beside `mermaid.js`, which draws an SVG string at once
+    (`pele.render(text).svg`). It writes no script, handler or HTML from a
+    diagram and drops `javascript:`, `data:` and `vbscript:` links by itself
+    (`internal/gui/tests/artifact-pele.test.cjs`), so it has no guard of
+    magpie's. A diagram's `img:` may ask for an http(s) picture unless the
+    page passes `images: false`. It declares its global with a top-level
+    `var`, so an import of that name is compiled to `var`, not `const`
+    (`offlineImportWord`).
+  - Three.js is there twice, since r188 draws some things differently and a
+    page keeps the one it was made with. `three.js`, `esm-three.mjs` and
+    `importmap.json` are r170 for good: older pages name them, in a tag or in
+    the import map stored in the page. New pages name `three-188.js` and
+    `esm-three-188.mjs`, by the guide or by the page `WrapStandaloneJSX`
+    writes for a component, and `importmap-three-188.json` is their map. A
+    component published over a page that has r170 keeps r170 until its author
+    changes the address, in the page or as a comment in the component
+    (`// /a/_libs/three-188.js`). A `three.js` of the user's own in `_libs/`
+    is served at both addresses, unless there is a `three-188.js` beside it.
+  - Both shims export every name their library has
+    (`internal/artifact/three_names.go`): a name a module lacks is a syntax
+    error, and a page's own OrbitControls or GLTFLoader module imports dozens.
   - It is guarded as an artifact's files are: this computer's browser at
     its own name, or one elsewhere while magpie is on the network, and
     served under the page's sandbox CSP, so a file opened in its own tab
@@ -1912,7 +2100,9 @@ usemagpie.ai, so its visitors use it together
     /api/artifacts/import`, `magpie artifacts import`, and `share_artifact`
     `action: "import"`). The page is a stranger's, so it keeps only
     `SharedCaps`, whatever the site says it declares: no `files`, `mcp`,
-    `sample`, `call` or `desktop`.
+    `sample`, `call` or `desktop`. Its server code isn't in the bundle; an
+    import of a page that had some says that it stays with its author
+    (`CodeStayed`).
   - `GetShareAccess`, `SetShareAccess`, and `CreateShareInviteLink` expose
     ACL & one-time invite link management via `POST /api/artifacts/share-access`,
     `magpie artifacts share-access`, and `share_artifact`.
@@ -1923,9 +2113,9 @@ usemagpie.ai, so its visitors use it together
     `whiteboard`, and `3d` — each with recommended capabilities, real upstream gzip-embedded
     offline libraries (`React 18.3.1`, `ReactDOM 18.3.1`, `Sucrase 3.35.0` JSX/TSX
     compiler + `<script type="text/tsx">` runner + `LucideReact` proxy,
-    `Twind 1.0.8` Tailwind CSS v3, `Lucide 0.469.0`, `D3 7.9.0`, `Three.js r170`,
+    `Twind 1.0.8` Tailwind CSS v3, `Lucide 0.469.0`, `D3 7.9.0`, `Three.js r188` and `r170`,
     `KaTeX 0.16.21`, `Chart.js 4.5.0`, `Grid.js 5.0.2 + CSS`, `Mermaid 11.17.2`,
-    `Marked 15.0.12`) and SIL OFL fonts (`Inter`, `DM Sans`, `Space Grotesk`),
+    `Pele 1.13.0`, `Marked 15.0.12`) and SIL OFL fonts (`Inter`, `DM Sans`, `Space Grotesk`),
     design conventions, and working zero-CDN interactive starter studios.
   - Server-side `.jsx`/`.tsx`/`.ts` transpilation (`internal/artifact/jsx.go`,
     powered by embedded Sucrase inside in-process `moejs` with SHA-256 caching)
@@ -2003,8 +2193,9 @@ usemagpie.ai, so its visitors use it together
     judged again. An `env.json` that can't be read fails the call.
     A page's own publish can't add, change or remove any file the endpoints
     may run (`endpointHandlers`: `entry`, then the usual names), declared or
-    not: it would read `ctx.env` through it (`pageMayWrite`, `ErrAgentsFile`,
-    `not_granted`). An agent's publish can.
+    not: it would read `ctx.env` through it. Nor its server's reducers
+    (`mayRun`, `pageMayWrite`, `ErrAgentsFile`, `not_granted`). An agent's
+    publish can.
   - `server` supports `baseSeq` Operational Transformation for concurrent text
     splices (local + Cloudflare ShareLive), plus `server.lazy`, `server.digest`,
     `server.capture`, and `server.follow`. Shared `rt/endpoints` adds query
@@ -2126,7 +2317,8 @@ usemagpie.ai, so its visitors use it together
     and `publish_artifact` `force`/`overwrite_unread`.
   - Phases 18–22 full parity wave:
     - Share offline packaging (`share.go`): transitively bundles referenced
-      `/a/_libs/*` assets (including `fonts.css` -> `*.woff2`) into `_libs/*`
+      `/a/_libs/*` assets (including `fonts.css` -> `*.woff2`, and the script
+      each `esm-*.mjs` shim the page imports loads) into `_libs/*`
       with path-depth-aware relative URL rewriting, pre-compiles supporting
       `.jsx`/`.tsx`/`.ts` files before upload, and forwards opt-in
       `sample: {shared: true}` and public 16-char share IDs in `reads.sources`
@@ -2151,7 +2343,7 @@ usemagpie.ai, so its visitors use it together
       `.url`) with `desktop.install.uninstall()`.
     - Offline frontend libs & advanced endpoints (`libs.go`, `jsx.go`,
       `endpoints.go`, `endpoints_schedule.go`, `artifacts_endpoints_mcp.go`):
-      offline `recharts.js`, `papaparse.js`, `lodash.js`, `/a/_libs/importmap.json`,
+      offline `recharts.js`, `papaparse.js`, `lodash.js`, `/a/_libs/importmap*.json`,
       and virtual `/a/_libs/esm-*.mjs` shims; endpoints binary (`isBase64`/
       `bodyBase64`), SSE (`chunks` -> `ReadableStream`), `FormData` uploads,
       and declarative `endpoints.schedules` (`list_schedules`/`run_schedule`).
@@ -2163,7 +2355,7 @@ usemagpie.ai, so its visitors use it together
       last run is kept in `endpoint_schedules_last.json`, apart from the
       50-entry log, and written down before it runs; one whose last run can't
       be read or written waits. `ImportShared` drops a shared page's
-      `schedules`, so a stranger's code never runs with its page unopened;
+      `schedules`: nothing of a stranger's page runs with it unopened;
       `motion` starter studio (no starter puts a db value into HTML); `embed.picture()` lazy inert previews + full
       `embed.render()` handle (`takes`, `chip`, `zooms`, `onKey`, `over_cap`,
       `render_artifact` target, input propagation); `ui.comment` `set({avoid})`;
@@ -2177,7 +2369,7 @@ usemagpie.ai, so its visitors use it together
 ## Verification
 
 ```sh
-go test -tags nogui ./internal/artifact
+go test -tags nogui ./internal/artifact   # TestLAN* hold what the local network's listener refuses, serves and stops
 go test -tags nogui ./internal/gateway -run 'TestArtifact|TestAssets|TestSample|TestSendAgentOf|TestHubTellsArtifacts|TestHubNamelessClient'   # TestArtifactPage* hold the page runtime's API, TestArtifactComment* comments, TestArtifactLive* the room, TestArtifactApp installing
 go test -tags nogui ./internal/library -run 'TestArtifacts|TestHubTellsMagpieArtifacts'
 go test -tags nogui ./internal/gui -run 'TestArtifactsAPI|TestArtifactsShareAPI|TestBuiltin|TestBootArtifactWebBase'

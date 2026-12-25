@@ -137,7 +137,7 @@ func (p Provider) listed() []catalog.Model {
 		// a relay's ids of one model at each effort as that model, with
 		// those efforts (effort_variants.go)
 		out := catalog.Decorate(live, known)
-		if p.synthetic() {
+		if p.synthetic() || p.IsCloudflareAI() {
 			catalog.KeepListedLevels(out, live)
 		}
 		// out is Decorate's own, and foldEffortVariants gives it or a
@@ -148,6 +148,11 @@ func (p Provider) listed() []catalog.Model {
 		// an Azure resource serves its deployments alone, named as the
 		// user likes: the catalog only names the ones its list gave
 		return nil
+	}
+	if p.IsCloudflareAI() {
+		// what it serves is its own list's to say; one that was never read
+		// is not known, and the decision models it always has are offered
+		return slices.Clone(cloudflareDecideModels)
 	}
 	if signedIn {
 		if p.ID == "devin" { // with the variants the user picked
@@ -1101,6 +1106,15 @@ func (p Provider) fetchOne(ctx context.Context) (fetched, error) {
 	if p.IsAzure() && (p.Chat != "" || p.Responses != "") {
 		// its deployments, asked with the key in api-key
 		ms, base, err := p.azureModels(ctx)
+		if err != nil {
+			return fetched{}, err
+		}
+		return fetched{ms, base, nil, nil}, nil
+	}
+	if p.IsCloudflareAI() {
+		// Workers AI's own list, which names every model's task: its
+		// OpenAI-compatible address has none
+		ms, base, err := p.cloudflareModels(ctx)
 		if err != nil {
 			return fetched{}, err
 		}
@@ -2760,7 +2774,7 @@ func (p Provider) Efforts(model string) []string {
 	if all := p.Known(model); len(all) > 0 {
 		return all
 	}
-	return effortsKept(nil, heldSettings().ModelEfforts[p.ID+"/"+model])
+	return effortsKept(nil, p.Sayable(model, heldSettings().ModelEfforts[p.ID+"/"+model]))
 }
 
 // Thinks reports whether the model reasons: it has levels, its list says
@@ -3053,7 +3067,7 @@ func zeroPrice(pr catalog.Price) bool {
 
 // Known are the model's own reasoning levels, when known.
 func (p Provider) Known(model string) []string {
-	if levels := heldSettings().ModelEffortOverrides[p.ID+"/"+model]; len(levels) > 0 {
+	if levels := p.Sayable(model, heldSettings().ModelEffortOverrides[p.ID+"/"+model]); len(levels) > 0 {
 		return slices.Clone(levels)
 	}
 	for _, m := range p.Available() {
@@ -3079,7 +3093,7 @@ func (p Provider) Known(model string) []string {
 // (@czhhcz on X: `magpie model efforts` listed five for a relay's Claude
 // model whose list said none, and didn't say where they came from).
 func (p Provider) KnownBorrowed(model string) bool {
-	if len(heldSettings().ModelEffortOverrides[p.ID+"/"+model]) > 0 {
+	if len(p.Sayable(model, heldSettings().ModelEffortOverrides[p.ID+"/"+model])) > 0 {
 		return false
 	}
 	for _, m := range p.Available() {
@@ -3395,6 +3409,9 @@ func (p Provider) listPriceBase(c priceCats, model, own string) (catalog.Price, 
 		return pr, true, pricedOwn
 	}
 	if pr, ok := p.copilotListPrice(own); ok {
+		return pr, true, pricedOwn
+	}
+	if pr, ok := p.cloudflareListPrice(own); ok {
 		return pr, true, pricedOwn
 	}
 	if c.cline && p.clineFree(own) || c.kilo && p.kiloFree(own) || p.codexReviewFree(model) {
@@ -5108,6 +5125,11 @@ type Entry struct {
 	// By is the provider a remote magpie's list names as serving the
 	// model there, the first in a chain of magpies (catalog.Model's)
 	By string `json:"-"`
+	// Listed and ByShown are Name and By as that magpie's own lists say
+	// them, with the name its user gave the subscription: for lists alone,
+	// "" when they are the same (catalog.Model's Shown and ByShown)
+	Listed  string `json:"-"`
+	ByShown string `json:"-"`
 	// Local is the logo of the server on one of the user's computers
 	// that runs a remote magpie's model there, as its list said
 	// (catalog.Model's; LocalServer)
@@ -5614,16 +5636,16 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 	if n, ok := modelNameIn(s.ModelNames, p.ID, m.ID); ok {
 		e.Name, e.Default = n, name
 	} else {
-		e.Plain = m.Plain
+		e.Plain, e.Listed = m.Plain, m.Shown
 	}
 	if p.IsRemoteMagpie() {
-		e.By, e.Local, e.Cards, e.CardsTold = m.By, m.Local, m.Cards, m.CardsTold
+		e.By, e.ByShown, e.Local, e.Cards, e.CardsTold = m.By, m.ByShown, m.Local, m.Cards, m.CardsTold
 	}
 	// a model that thinks still does with the levels the user kept or
 	// none at all; one its source says nothing of thinks as most of the
 	// providers serving it say (#402)
 	e.Reasoning = m.Reasoning || m.AlwaysThinks || len(e.Efforts) > 0 || catalog.Thinks(m.ID)
-	override := s.ModelEffortOverrides[e.ID]
+	override := p.Sayable(m.ID, s.ModelEffortOverrides[e.ID])
 	if len(override) > 0 {
 		e.Efforts = slices.Clone(override)
 		e.AlwaysThinks = e.AlwaysThinks && !slices.Contains(override, "none")
@@ -5631,7 +5653,7 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 			e.DefaultEffort = ""
 		}
 	}
-	e.Efforts = effortsKept(e.Efforts, s.ModelEfforts[e.ID])
+	e.Efforts = effortsKept(e.Efforts, p.Sayable(m.ID, s.ModelEfforts[e.ID]))
 	// levels the user gave a model with none known say it thinks too, so
 	// an agent told its levels isn't told it doesn't reason
 	e.Reasoning = e.Reasoning || len(e.Efforts) > 0
@@ -5821,7 +5843,7 @@ func resolveInRef(entries []Entry, id string) (p *Provider, model string, own, o
 		// model not listed lands here
 		if p := lookIn(sharedAll(), pid); p != nil {
 			if p.On() && !p.ServesNone() {
-				return p, model, true, true
+				return p, p.askedFor(model), true, true
 			}
 			// it names one of the user's providers, which takes no
 			// request now: that provider's model, served by none. Read
