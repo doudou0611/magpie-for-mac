@@ -19,7 +19,7 @@ jobs:
   sync:
     if: github.repository == 'doudou0611/magpie-for-mac'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - name: Sync fork with GitHub's merge-upstream API
         id: sync
@@ -115,4 +115,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.next.outputs.version }}
-        run: gh workflow run macos-release.yml --ref main -f version="$VERSION"
+        run: |
+          set -uo pipefail
+          # GitHub's hosted Mac pools sometimes hold a job for 15 minutes and
+          # then cancel it without running a step. The two pools are evicted
+          # independently, so when that happens, dispatch again on the other,
+          # alternating until the release job actually runs.
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/macos-release.yml/runs?event=workflow_dispatch&per_page=5"
+          for attempt in 1 2 3 4; do
+            if [ $((attempt % 2)) -eq 0 ]; then use15=true; else use15=false; fi
+            last=$(gh api "$runs" --jq '.workflow_runs[0].id // 0')
+            echo "dispatch attempt $attempt for v$VERSION (use_macos_15=$use15)"
+            gh workflow run macos-release.yml --ref main -f version="$VERSION" -F use_macos_15=$use15
+            run=""
+            for _ in $(seq 1 12); do
+              sleep 5
+              run=$(gh api "$runs" --jq ".workflow_runs[] | select(.id > $last) | .id" | sort -n | tail -1)
+              [ -n "$run" ] && break
+            done
+            if [ -z "$run" ]; then
+              echo "no run appeared for this dispatch" >&2
+              continue
+            fi
+            echo "release run https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
+            status=""
+            conclusion=""
+            steps=0
+            for _ in $(seq 1 240); do
+              sleep 20
+              out=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
+                --jq '.jobs[] | select(.name == "release") | "\(.status) \(.conclusion // "-") \(.steps | length)"' 2>/dev/null || true)
+              [ -n "$out" ] || continue
+              read -r status conclusion steps <<< "$out"
+              echo "  release job: $status $conclusion ($steps steps)"
+              [ "$status" = completed ] && break
+            done
+            if [ "$conclusion" = success ]; then
+              echo "Released v$VERSION: https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$conclusion" = cancelled ] && [ "$steps" = 0 ]; then
+              echo "run $run never got a Mac runner; trying the other pool" >&2
+              continue
+            fi
+            echo "release run $run ended: ${conclusion:-no conclusion}" >&2
+            exit 1
+          done
+          echo "no Mac runner picked v$VERSION up in 4 attempts" >&2
+          exit 1
