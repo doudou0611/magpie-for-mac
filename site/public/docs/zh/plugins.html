@@ -521,7 +521,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
           <li><code>client.auth.set({ path: { id: "acme" }, body })</code> 保存到这个账号。</li>
         </ul>
         所以每个账号的状态要按拿到的 auth 来保存，不要放进以供应商为键的模块变量。</li>
-      <li><b>刷新。</b>提供 <code>auth.refresh</code>，magpie 就会替你续期（见<a href="#renew">续期登录</a>）。否则 token 过期时，在 <code>fetch</code> 里刷新，再用 <code>client.auth.set</code> 保存完整对象。你给的内容会替换原有内容，不做合并。如果厂商的 refresh token 只能用一次，这次续期要放在 <code>client.auth.lock</code> 里做（见<a href="#input">插件能拿到什么</a>）：magpie 可能同时跑着两个插件进程，两边都拿同一个 token 去续期，账号就会被登出。</li>
+      <li><b>刷新。</b>提供 <code>auth.refresh</code>，magpie 会自动续期（见<a href="#renew">续期登录</a>）。否则 token 过期时，在 <code>fetch</code> 里刷新，再用 <code>client.auth.set</code> 保存完整对象。你给的内容会替换原有内容，不做合并。如果厂商的 refresh token 只能用一次，请在 <code>client.auth.lock</code> 中续期（见<a href="#input">插件能拿到什么</a>）：magpie 可能同时运行两个插件进程，使用同一个 token 续期会使账号被登出。</li>
     </ul>
     <h3 id="renew">续期登录</h3>
     <p>从 magpie 0.1.684 起，插件可以用 <code>auth.refresh</code> 把 token 续期交给 magpie。这是 magpie 自己的钩子（OpenCode 会忽略它）：</p>
@@ -594,7 +594,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
       <span class="lang">input.caller</span>
       <pre>{ agent: <span class="s">"claude"</span>, name: <span class="s">"Claude Code"</span>, via: [<span class="s">"MacBook-Pro"</span>] }</pre>
     </div>
-    <p>你的 <code>fetch</code> 在 <code>init.headers</code> 里拿到同样的内容：<code>x-magpie-caller-agent</code>、<code>x-magpie-caller-name</code> 和 <code>x-magpie-caller-via</code>（逗号分隔），每个值都经过百分号编码（用 <code>decodeURIComponent</code> 解开）。agent 不是在本机直接连接 magpie 时，还会带上 <code>x-magpie-caller-elsewhere: 1</code>：这时插件在本机读到的文件夹和系统都不是 agent 的。magpie 会从插件发出的请求里去掉这些头，厂商看不到，无论谁发起，厂商收到的请求都一样。</p>
+    <p>你的 <code>fetch</code> 在 <code>init.headers</code> 里拿到同样的内容：<code>x-magpie-caller-agent</code>、<code>x-magpie-caller-name</code> 和 <code>x-magpie-caller-via</code>（逗号分隔），每个值都经过百分号编码（用 <code>decodeURIComponent</code> 解开）。agent 不是在本机直接连接 magpie 时，还会带上 <code>x-magpie-caller-elsewhere: 1</code>：这时插件在本机读到的文件夹和系统都不是 agent 的。<code>x-magpie-caller-api</code> 是 agent 自己用的 API：<code>chat</code>、<code>responses</code>、<code>anthropic</code> 或 <code>gemini</code>，插件收到的 Chat 请求可能是 magpie 从别的 API 转换来的。厂商把回复中途断开时，只要它不是 <code>chat</code> 就返回错误：Claude Code 和 Codex 收到错误会自己重试。magpie 会从插件发出的请求里去掉这些头，厂商看不到，无论谁发起，厂商收到的请求都一样。</p>
 
     <h3 id="pin"><a class="anchor" href="#pin">按 id 指定一个账号</a></h3>
     <p>想测一个账号或 key 能不能用，先列出所有账号，再发一个固定到它的请求。<code>GET /v1/magpie/accounts</code> 列出每个供应商的每个账号和 API key，不管厂商有没有给额度：它的供应商、<code>id</code>（key 的 id 是指纹，不是 key 本身）、<code>kind</code>（<code>account</code> 或 <code>key</code>）、<code>label</code>、<code>on</code> 和 <code>pin</code>。里面没有任何 key 或 token。加 <code>?provider=&lt;id&gt;</code> 只列一个供应商的。把 <code>pin</code> 放进 <code>X-Magpie-Account</code> 发请求，就只试这一个账号：不路由，不切换，失败时原样返回厂商的错误。关闭的账号或 key（<code>on: false</code>）也能这样指定，开之前先试：只有这一个请求发给它，路由照样不用它，失败也不会让它休息。受模型、账号或限额约束的网关 key 指定关闭的账号会得到 403。</p>
@@ -778,7 +778,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     <div class="table-wrap"><table>
       <tr><th>字段</th><th>在 magpie 里</th></tr>
       <tr><td><code>client.auth.set</code> / <code>.remove</code></td><td>保存或删除当前作用域账号的登录信息。</td></tr>
-      <tr><td><code>client.auth.lock({ path: { id } }, fn)</code></td><td>拿着这个账号的续期锁运行 <code>fn(stored)</code>，并返回它的结果。magpie 自己的续期和其他 magpie 进程也用这把锁。<code>stored</code> 是现在保存着的登录信息：如果它的 refresh token 不是你正要用的那个，说明别的进程已经续过了，直接用它。在 <code>fn</code> 里保存。别的进程还在续这个账号，或者登录信息读不出来时，它会直接报错，不运行 <code>fn</code>：这时别去续，接着用手上的 access token。旧版 magpie 会直接回 <code>{ data: undefined }</code>，不运行 <code>fn</code>，所以要记下它有没有运行。</td></tr>
+      <tr><td><code>client.auth.lock({ path: { id } }, fn)</code></td><td>持有此账号的续期锁时运行 <code>fn(stored)</code>，并返回其结果。magpie 自身的续期和其他 magpie 进程使用同一把锁。<code>stored</code> 是当前保存的登录信息：如果其中的 refresh token 与你要用的不同，说明其他进程已完成续期，请直接使用它。请在 <code>fn</code> 中保存。其他进程正在续期，或无法读取登录信息时，会报错且不运行 <code>fn</code>：此时不要续期，继续使用现有的 access token。旧版 magpie 返回 <code>{ data: undefined }</code> 且不运行 <code>fn</code>，因此需要记录 <code>fn</code> 是否运行过。</td></tr>
       <tr><td><code>client.app.log</code></td><td>写入 magpie 的日志，格式为 <code>plugin [level]: [service] message</code>。</td></tr>
       <tr><td><code>client.tui.showToast</code></td><td>写入 magpie 的日志。</td></tr>
       <tr><td><code>client.config.get</code></td><td>所有插件的 <code>config</code> 钩子运行之后的配置。</td></tr>

@@ -6508,7 +6508,9 @@ function renderProviders(quiet) {
   keepIcons($("#pvGroups") || $("#providers"), $("#offProviders"), $("#addSheet"), $("#excluded"));
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
-  closeProtoMenu();
+  // a menu on a row or in the editor goes with it. One on another page, or
+  // in an ask open over it, stays: this list may only now have come in
+  if (protoMenu?.anchor.closest("#view-providers, #modal") && !confirmAsk?.contains(protoMenu.anchor)) closeProtoMenu();
   syncURL();
   const onList = $("#providers"), offList = $("#offProviders");
   onList.replaceChildren();
@@ -6638,6 +6640,8 @@ function renderProviders(quiet) {
   // reader's to answer: a redraw closes only what Providers drew. Every
   // ask opens in #modal, which empties once shut, so connected is open
   if (dialog) openModal(dialog, quiet); else if (!confirmAsk?.isConnected) closeModal();
+  // nor does one stay whose ask or page this took the place of
+  if (protoMenu?.anchor.getClientRects().length === 0) closeProtoMenu();
   self.pvAddedSync?.();
   navSubs(); // the header's path names the editor or the sheet (pvSub)
 }
@@ -8135,11 +8139,12 @@ function concurrencyField(p) {
   noq.classList.add("no-queue");
   const queueRow = el("div", "pair queue-row");
   queueRow.append(queue, noq);
-  const queueField = field(t("Queue size"), queueRow, t("How many requests may wait for each key or account; one more is turned away at once. 0 or empty is no bound"));
+  const queueNote = t("How many requests may wait for each key or account. When it is full the next one is asked, and when all are full a request is refused. 0 or empty is no bound");
+  const queueField = field(t("Queue size"), queueRow, queueNote);
   const queueHint = queueField[1].querySelector(".hint.expl");
   const noqShown = () => {
     queue.disabled = wait.disabled = noqBox.checked;
-    queueHint.textContent = noqBox.checked ? t("Past the limit a request goes to the next key, account or member at once, and with none free it is turned away") : t("How many requests may wait for each key or account; one more is turned away at once. 0 or empty is no bound");
+    queueHint.textContent = noqBox.checked ? t("Past the limit a request goes to the next key, account or member at once, and with none free it is turned away") : queueNote;
   };
   noqBox.onchange = () => { draft.noQueue = noqBox.checked; noqShown(); };
   noqShown();
@@ -8173,7 +8178,7 @@ function concurrencyField(p) {
     ...field(t("Requests per minute"), rpm, t("How many requests each key or account sends in any minute, retries included; one more waits for room, up to 2 minutes. 0 or empty is no limit")),
     ...ses,
     ...queueField,
-    ...field(t("Queue wait"), wait, t("Seconds a request waits for a free slot before it is turned away. 0 or empty waits as long as it takes")),
+    ...field(t("Queue wait"), wait, t("Seconds a request waits for a free slot before the next key or account is asked; with none left it is refused. 0 or empty waits as long as it takes")),
     ...field(t("Slow to start"), first, t("Seconds a streamed reply may take to begin before the next key, account or member is asked; the last is asked again once, then waited for. Empty follows the group")),
   ];
 }
@@ -9716,7 +9721,7 @@ function baseAPIOf(p) {
 
 // draftOf is a saved provider as its editor's form holds it.
 function draftOf(p) {
-  return { id: p.id, name: p.name, preset: p.preset, chat: p.chat, responses: p.responses, anthropic: p.anthropic, gemini: p.gemini || "", decisions: p.decisions, catalog: p.catalog, decide: p.decide || "", key: "", api: baseAPIOf(p), chosen: pickedOf(p), match: [...p.match || []], matched: p.matched || [], none: !!p.noModels, best: !!p.bestInFamily, free: !!p.freeOnly, away: p.picksAway || [], picking: !!p.picksAway?.[0], extra: [], headers: headerRows(p.headers), extraBody: extraBodyText(p.extraBody), replyHeaders: (p.replyHeaders || []).join(", "), passHeaders: (p.passHeaders || []).join(", "), icon: p.icon || "", iconFrom: p.iconFrom || "", fallback: [...(p.fallback || [])], unlisted: !!p.unlisted, hiddenDrawers: [...(p.hiddenDrawers || [])], hiddenVideomakers: [...(p.hiddenVideomakers || [])], hiddenApiModels: [...(p.hiddenApiModels || [])], searches: !!p.searches, unredacted: !!p.unredacted, countFree: !!p.countFree, billing: p.billing || "", insecureTLS: !!p.insecureTLS, http1: !!p.http1, clientCert: p.clientCert || "", clientKey: p.clientKey || "", serverCA: p.serverCA || "", serverPin: p.serverPin || "", resolve: p.resolve, addresses: [...(p.addresses || [])], socket: p.socket || "", ...limitRestBody({}, p), retryCount: p.retryCount ?? null, noBalanceProbe: !!p.noBalanceProbe, upstreamProviders: !!p.upstreamProviders, passErrors: !!p.passErrors, imageFilesOff: !!p.imageFilesOff, nativeFetch: !!p.nativeFetch, flex: !!p.flex, nativeCompaction: !!p.nativeCompaction, passUserAgent: p.passUserAgent !== false, pinUpstream: !!p.pinUpstream, authHeader: p.authHeader || "", balanceURL: p.balanceURL || "", balancePath: p.balancePath || "", balanceMethod: p.balanceMethod || "", modelsURL: p.modelsURL || "", listOff: !!p.listOff, contexts: contextsText(p.contexts), outputs: contextsText(p.outputs), compacts: contextsText(p.compacts), keysUrl: p.keysUrl || "", ...proxyDraft(p), ...concurrencyDraft(p), rateWindows: (p.rateWindows || []).map((w) => ({ ...w })) };
+  return { id: p.id, name: p.name, preset: p.preset, chat: p.chat, responses: p.responses, anthropic: p.anthropic, gemini: p.gemini || "", decisions: p.decisions, catalog: p.catalog, decide: p.decide || "", key: "", api: baseAPIOf(p), chosen: pickedOf(p), match: [...p.match || []], matched: p.matched || [], none: !!p.noModels, best: !!p.bestInFamily, free: !!p.freeOnly, away: p.picksAway || [], picking: !!p.picksAway?.[0], extra: [], headers: headerRows(p.headers), extraBody: extraBodyText(p.extraBody), replyHeaders: (p.replyHeaders || []).join(", "), passHeaders: (p.passHeaders || []).join(", "), icon: p.icon || "", iconFrom: p.iconFrom || "", fallback: [...(p.fallback || [])], unlisted: !!p.unlisted, hideGrouped: !!p.hideGrouped, hiddenDrawers: [...(p.hiddenDrawers || [])], hiddenVideomakers: [...(p.hiddenVideomakers || [])], hiddenApiModels: [...(p.hiddenApiModels || [])], searches: !!p.searches, unredacted: !!p.unredacted, countFree: !!p.countFree, billing: p.billing || "", insecureTLS: !!p.insecureTLS, http1: !!p.http1, clientCert: p.clientCert || "", clientKey: p.clientKey || "", serverCA: p.serverCA || "", serverPin: p.serverPin || "", resolve: p.resolve, addresses: [...(p.addresses || [])], socket: p.socket || "", ...limitRestBody({}, p), retryCount: p.retryCount ?? null, noBalanceProbe: !!p.noBalanceProbe, upstreamProviders: !!p.upstreamProviders, passErrors: !!p.passErrors, imageFilesOff: !!p.imageFilesOff, nativeFetch: !!p.nativeFetch, flex: !!p.flex, nativeCompaction: !!p.nativeCompaction, passUserAgent: p.passUserAgent !== false, pinUpstream: !!p.pinUpstream, authHeader: p.authHeader || "", balanceURL: p.balanceURL || "", balancePath: p.balancePath || "", balanceMethod: p.balanceMethod || "", modelsURL: p.modelsURL || "", listOff: !!p.listOff, contexts: contextsText(p.contexts), outputs: contextsText(p.outputs), compacts: contextsText(p.compacts), keysUrl: p.keysUrl || "", ...proxyDraft(p), ...concurrencyDraft(p), rateWindows: (p.rateWindows || []).map((w) => ({ ...w })) };
 }
 
 // duplicateProvider opens the Add form on a copy of p, its key p's unless another is pasted (#268).
@@ -10136,7 +10141,7 @@ function drawEditor(p, presetID) {
       if (priceTypedError(ed)) return;
       const picked = accountModelsDraft(p);
       if (picked === false) return pickError();
-      const body = { id: p.id, models: chosenIds(), byHand: addedIds(), match: draft.match, noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), ...awayDropped(p), unlisted: draft.unlisted, ...self.mediaHidden?.(draft), fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, imageSide: self.imageSideOf?.(ed), proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction && { nativeCompaction: !!draft.nativeCompaction }), ...(p.takesSocket && { socket: draft.socket || "" }), displayName: draft.displayName, ...routingOfDraft(p) };
+      const body = { id: p.id, models: chosenIds(), byHand: addedIds(), match: draft.match, noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), ...awayDropped(p), unlisted: draft.unlisted, hideGrouped: draft.hideGrouped, ...self.mediaHidden?.(draft), fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, imageSide: self.imageSideOf?.(ed), proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction && { nativeCompaction: !!draft.nativeCompaction }), ...(p.takesSocket && { socket: draft.socket || "" }), displayName: draft.displayName, ...routingOfDraft(p) };
       if (restOff) limitRestBody(body, draft);
       saving(saveBtn, t("Saving…"));
       saveAccountModelsDraft(picked).then(() => savePluginOptions(subOf(a.agent))).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, t("{name} saved", { name: p.name })), (e) => { doneSaving(saveBtn); editorError(tRefusal(e.message || String(e))); }); };
@@ -10401,7 +10406,7 @@ function drawEditor(p, presetID) {
 
   // a user's provider whose certificate nothing trusts (#2383, provider.TakesInsecureTLS)
   const tlsTakes = () => custom && (!p || !!p.takesInsecureTLS);
-  const http1Takes = () => p ? !!p.takesHTTP1 : custom || remote;
+  const http1Takes = () => !p || !!p.takesHTTP1;
   const onHTTPS = () => addresses().some((u) => /^\s*https:\/\//i.test(u));
   // whichever field an address is typed in; one blurred as the editor
   // closes has no draft
@@ -10814,7 +10819,7 @@ function drawEditor(p, presetID) {
     if (custom) { body.icon = draft.icon || "generic"; body.iconFrom = draft.iconFrom || ""; body.modelsURL = (draft.modelsURL || "").trim(); }
     if (balSlot) { body.balanceURL = (draft.balanceURL || "").trim(); body.balancePath = (draft.balancePath || "").trim(); body.balanceMethod = draft.balanceMethod || ""; body.presetBalance = !custom; }
     if (p?.takesListOff) body.listOff = !!draft.listOff;
-    if (p) { body.match = draft.match; body.fallback = draft.fallback; body.unlisted = draft.unlisted; Object.assign(body, self.mediaHidden?.(draft)); body.noModels = noneChosen(); body.bestInFamily = bestChosen(); body.freeOnly = freeChosen(); Object.assign(body, awayDropped(p)); body.modelPrefs = modelPrefsOfDraft(); Object.assign(body, routingOfDraft(p)); }
+    if (p) { body.match = draft.match; body.fallback = draft.fallback; body.unlisted = draft.unlisted; body.hideGrouped = draft.hideGrouped; Object.assign(body, self.mediaHidden?.(draft)); body.noModels = noneChosen(); body.bestInFamily = bestChosen(); body.freeOnly = freeChosen(); Object.assign(body, awayDropped(p)); body.modelPrefs = modelPrefsOfDraft(); Object.assign(body, routingOfDraft(p)); }
     body.searches = !!draft.searches && searchable();
     for (const k of ["libraryMCP", "libraryShared", "connectAgents", "reportAgents", "mediaURL", "mediaAPI", "quotaGroups", "balanceEvery", "streamOff", "streamOnly", "replayReasoning"]) if (draft[k] != null) body[k] = draft[k];
     body.pinUpstream = !!draft.pinUpstream;
@@ -10911,7 +10916,9 @@ function drawEditor(p, presetID) {
     saveAccountModelsDraft(picked).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, okMsg), (e) => { doneSaving(saveBtn); editorError(tRefusal(e.message || String(e))); });
   };
   saveBtn.onclick = save;
-  bar.append(cancel, saveBtn);
+  const ends = el("span", "ends");
+  ends.append(cancel, saveBtn);
+  bar.append(ends);
   ed.append(bar);
   setTimeout(() => (isNew ? (custom || another ? name : endpoint || vertexProject || key) : null)?.focus(), 0);
   return ed;
@@ -11822,6 +11829,7 @@ function renderModels(p) {
       if (by.length) c.title = (c.title || m.id) + "\n" + t("Left out of {agents}'s model list, on the Agents page", { agents: by.join(", ") });
       const kb = !draft.unlisted && (on || served.has(m.id)) ? p.keptBy?.[m.id] || [] : [];
       if (kb.length) c.title = (c.title || m.id) + "\n" + t("Kept out of agents' lists by {groups}, a routing group listed alone", { groups: kb.join(", ") });
+      else if (draft.hideGrouped && p.leftTo?.[m.id]) c.title = (c.title || m.id) + "\n" + t("Listed only as {groups}", { groups: p.leftTo[m.id].join(", ") });
       tested(c, m.id);
       menu(c, m.id);
       // a click picks it (#681); the last unpicked leaves none (#1831).
@@ -11866,6 +11874,7 @@ function renderModels(p) {
       : freeChosen() && !draft.unlisted ? t(FREE_TIP)
       : draft.unlisted ? t(picks ? "Agents don't see them: only the routing groups they are in use them." : "Vendor's list: agents don't see it, the routing groups its models are in use up to {n} of it (dashed). Click a dashed one to pick just it.", { n: 24 })
       : t(picks ? "Agents see the models picked." : "Vendor's list: agents see up to {n} of its models (dashed), and those it lists later. Click a dashed one to pick just it.", { n: 24 });
+    if (draft.hideGrouped && !decideOnly(p) && !noneChosen()) why.append((/^(zh|ja)/.test(locale) ? "" : " ") + t("One in a routing group is listed only as that group."));
     drawLost();
     drawHiders();
   };
@@ -12464,12 +12473,34 @@ function renderModels(p) {
   // why, rather than a short list that looks like the account's
   if (p.listError) box.append(el("div", "hint model-hint warn list-error", t("{p} couldn't list its models: {error}", { p: p.name, error: p.listError })));
   const why = el("div", "hint");
-  const [tk, cb] = tick(t("Only through routing groups"), !!draft.unlisted);
-  cb.onchange = () => { draft.unlisted = cb.checked; draw(); };
-  tk.title = t("Its models leave the list agents pick from; the routing groups they are in still use them");
-  // with routing groups switched off, only while it is ticked: then it is in use
-  if (!draft.unlisted) tk.dataset.feature = "groups";
-  if (!decideOnly(p)) box.append(tk);
+  // which of them agents are listed (#2105)
+  const lists = [
+    { v: "", name: "All models" },
+    { v: "grouped", name: "Hide those in a routing group", note: "Agents reach those by picking the group; the rest stay listed" },
+    { v: "only", name: "Only through routing groups", note: "Its models leave the list agents pick from; the routing groups they are in still use them" },
+  ];
+  const listed = () => draft.unlisted ? "only" : draft.hideGrouped ? "grouped" : "";
+  const lp = el("button", "sess-pick"), ls = el("span"), lw = el("div", "lists-as");
+  const sayListed = () => ls.textContent = t(lists.find((o) => o.v === listed()).name);
+  lp.type = "button";
+  lp.append(ls, svg(CHEV, 11, 1.6));
+  lp.setAttribute("aria-label", t("In agents' lists"));
+  menuOpener(lp);
+  lp.onclick = (e) => {
+    e.stopPropagation();
+    if (lp.classList.contains("open")) return closeProtoMenu();
+    openProtoMenu(lp, lists, listed(), (v) => {
+      draft.unlisted = v === "only";
+      draft.hideGrouped = v === "grouped";
+      sayListed();
+      draw();
+    }, "In agents' lists");
+  };
+  sayListed();
+  lw.append(el("span", "", t("In agents' lists")), lp);
+  // with routing groups switched off, only while it isn't every model: then it is in use
+  if (!listed()) lw.dataset.feature = "groups";
+  if (!decideOnly(p)) box.append(lw);
   // the vendor's list never asked for (axelburks on Discord: Ark's names
   // models by ids that can't be asked for): only the ids added are served
   if (p.takesListOff) {
@@ -14100,6 +14131,7 @@ function accountRefresh(agent, p, user) {
   const b = quotaRefresh(twin ? { provider: "codex", user: twin } : { provider: p?.id || agent, user }, async () => {
     if (twin && loginUsage.codex) loginUsage.codex.at = 0;
     await loginUsage[agent]?.loading;
+    await accountRestsRead(p, user);
     if (loginUsage[agent]) loginUsage[agent].at = 0;
     loginUsageOf(agent);
     await loginUsage[agent].loading;
@@ -17338,7 +17370,7 @@ function renderPanelUse() {
   // the computers whose usage sync shares (#542): none, and it isn't there
   const comp = el("button", "sess-pick");
   comp.type = "button";
-  const copts = computerOpts(l?.computers);
+  const copts = computerOpts(l?.computers, l?.remotes);
   if (panelUseComputer && l && !copts.some((o) => o.v === panelUseComputer)) panelUseComputer = "";
   sessPick(comp, "All computers", panelUseComputer, copts, "Computer", (id) => { panelUseComputer = id; renderPanelUse(); loadPanelUse().catch(() => {}); });
   const open = el("button", "text", t("Open Usage"));
@@ -18764,14 +18796,16 @@ function quotaWindows(sub) {
 
 // computerOpts are the Computer filter's choices: this computer, the others
 // together, and each other one, as sync shares their usage (#542); none
-// while no other computer's is here.
-function computerOpts(cs) {
+// while no other computer's is here. rs: how the Remote magpies' part stands
+// (#6211); one not reached says when what is here of it was told.
+function computerOpts(cs, rs) {
   if (!cs?.length) return [];
   const others = cs.filter((c) => c.id !== "this");
   return [{ v: "this", name: t("This computer"), note: "" },
     ...(others.length > 1 ? [{ v: "others", name: t("Other computers"), note: "" }] : []),
-    ...others.map((c) => ({ v: c.id, name: c.name || c.id, note: "" }))];
+    ...others.map((c) => ({ v: c.id, name: c.name || c.id, note: asOf(rs?.find((r) => r.computer === c.id)?.at) }))];
 }
+const asOf = (at) => at ? t("As of {when}", { when: stamp(at) }) : "";
 // one formatter a language: toLocaleString makes one a call (~1 s of 40)
 let ledFmt, ledFmtLang;
 const ledNum = (n) => { const l = intlLang(); return typeof (n ||= 0) != "number" ? n.toLocaleString(l)
@@ -20138,9 +20172,8 @@ function renderSettings() {
     if (mode === "window" && params.has("uninstall")) params.delete("uninstall"), uninstallMagpie(go);
   }
   // gateway mode leaves out what is written into this computer's agents'
-  // files, and the alerts its desktop would show (Telegram's server in
-  // Advanced too)
-  for (const r of [$("#plainNamesSegs").parentElement, $("#alertHead"), $("#alertList"), $("#telegramApiRow")]) r.hidden = gatewayMode;
+  // files, and the alerts its desktop would show, their servers too
+  for (const r of [$("#plainNamesSegs").parentElement, ...$$("#alertHead, #alertList, #telegramApiRow, #ntfyServerRow")]) r.hidden = gatewayMode;
   // the parts' tabs, one gone whose rows are all hidden here
   setSetTab(setTab);
 }
@@ -20773,7 +20806,7 @@ function telemetryRow(a) {
 // config.yml has them (omp_advisor.go), drawn by ompadvisor.js, imported
 // the first time an omp's settings show. Its model is a role in the roles
 // square
-const OMP_ADVISOR = ["advisor_review", "advisor_wait", "advisor_wake"], ompAdvisorKey = (f) => OMP_ADVISOR.includes(f.key), ompAdvisorHas = (a) => a.fields.some((f) => f.key === OMP_ADVISOR[0]);
+const ompAdvisorKey = (f) => f.key.startsWith("advisor_"), ompAdvisorHas = (a) => a.fields.some(ompAdvisorKey);
 function ompAdvisorIn(list, a) {
   if (!ompAdvisorHas(a)) return;
   const at = el("span"), put = () => at.replaceWith(...ompAdvisorRows(a));
@@ -20979,15 +21012,11 @@ function condButton(aria) {
 // settings/<path>
 function codexPick(s, key, aria, path, first, models = s.titleModels || []) {
   const v = s[key] || "";
-  const o = first.find((x) => x.value === v);
-  const b = condButton(aria);
-  if (o) b.append(...(o.icon ? [icon(o.icon)] : []), el("span", "", o.label));
-  else b.append(icon(models.find((x) => x.id === v)?.icon || "generic"), el("span", "", namedIn(models)(v)));
+  const b = condButton(aria), o = first.find((x) => x.value === v) || { icon: models.find((x) => x.id === v)?.icon || "generic",
+    label: namedIn(models)(v) + (s.picksMissing?.includes(v) ? " · " + t("missing") : "") };
+  b.append(o.icon ? icon(o.icon) : "", el("span", "", o.label));
   b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key, label: "model", value: v, options: [...first, ...models.map(modelOpt)],
-  onPick: (id) => {
-    if (id === v) return;
-    prefWrite(api("settings/" + path, { model: id }));
-  } }, b, ev);
+  onPick: (id) => { if (id !== v) prefWrite(api("settings/" + path, { model: id })); } }, b, ev);
   $("#" + key + "Pick").replaceChildren(b);
 }
 
@@ -21648,7 +21677,7 @@ function prefsKeep(s) {
     noUpdatePill: !!s.noUpdatePill, whatsNew: s.whatsNew || "", noWhatsNew: !!s.noWhatsNew, noAutoUpdate: !!s.noAutoUpdate, updateEvery: s.updateEvery || 360, autoRestart: !!s.autoRestart, noAutoDownload: !!s.noAutoDownload, updateChannel: s.updateChannel || "",
     trayUsage: s.trayUsage || "", trayUsageEvery: s.trayUsageEvery || 3, trayNoLogos: !!s.trayNoLogos, trayAnthropicMark: !!s.trayAnthropicMark, trayNoBird: !!s.trayNoBird, trayNoNumber: !!s.trayNoNumber, trayNoActivity: !!s.trayNoActivity, trayPace: !!s.trayPace, trayNoCost: !!s.trayNoCost, trayWindows: s.trayWindows || {}, vision: s.vision || "", visionEffort: s.visionEffort || "", searcherEffort: s.searcherEffort || "", imageGen: s.imageGen || "", videoGen: s.videoGen || "", speechToText: s.speechToText || "", textToSpeech: s.textToSpeech || "", imageTimeout: s.imageTimeout || 0, classifyTimeout: s.classifyTimeout || 0, searcher: s.searcher || "", searchFirst: s.searchFirst || "", currency: s.currency || "usd", totalCurrency: s.totalCurrency || "", trayCurrency: s.trayCurrency || "",
     chineseUnits: !!s.chineseUnits, inUncached: !!s.inUncached, cardHide: s.cardHide || [], cardColumns: s.cardColumns || 0, dayStart: s.dayStart || 0, usageAlert: s.usageAlert || 0, balanceAlert: s.balanceAlert || 0, resetReminder: s.resetReminder || 0,
-    turnDoneAlert: s.turnDoneAlert || 0, maskAlert: !!s.maskAlert };
+    turnDoneAlert: s.turnDoneAlert || 0, maskAlert: !!s.maskAlert, checkinAlertOff: !!s.checkinAlertOff };
 }
 
 // savePrefs sends what the page was drawn with (prefsBase) and the choice

@@ -595,6 +595,14 @@ deleting it, with its own mistakes refused before any request, and a
 shared copy resolving every capability null, assets too. Both engines, under the
 sandbox CSP, the store faked.
 
+`checkin-alert.test.cjs` checks Settings › Usage's Failed check-in alert
+(join_xin on X): after the reset reminder, On until turned off and nothing
+else to set; Off saves `checkinAlertOff`, another setting saved later keeps
+it, On saves false, no click moves the page, and the row says when the system
+shows no notification. Every language at 980 and 380 wide, in Chromium and
+WebKit, with the API faked. With `ARTIFACT_DIR` it pictures the group at 980
+and 420.
+
 `mask-alert.test.cjs` checks Insights › Masking's Masking alert (Must2333 on
 X): after the page's list and not in Settings › Usage (nb5p on Discord), Off
 to begin with; On saves `maskAlert`, another setting saved later keeps it,
@@ -2750,6 +2758,11 @@ it went on to the next and that the first doesn't rest, tagged "request not
 understood", in English and Chinese, never "an error another account
 wouldn't fix"; picking the request doesn't move the page. The API is faked.
 
+`routing-bun-not-ready.test.cjs` opens a group request and one of its own to
+a plugin's provider while magpie's Bun isn't there yet (#11615): the story
+says so, that the vendor was never reached and that the provider doesn't
+rest, in every language.
+
 `routing-proxy.test.cjs` opens a group request whose first member's proxy
 wasn't listening (#381: "proxyconnect tcp: … 127.0.0.1:1082: connection
 refused") and whose next member answered: the Routing page says the request
@@ -3150,15 +3163,24 @@ rule is saved as `time: {from, to, days}`. English and Chinese, Chromium and
 WebKit, with `/api/plugins` faked.
 
 `unlisted-models.test.cjs` checks a provider set to "Only through routing
-groups" (只通过路由分组使用; 悠悠哥 on Discord: hy4 vanished from the pickers).
+groups" (只通过路由组使用; 悠悠哥 on Discord: hy4 vanished from the pickers).
 The model picker's filter, finding such a model, says why it isn't offered:
 hy3, in the group Mine, is reached by picking Mine ("Pick Mine" sets it);
 hy4, in no group, can't be used, and "Make a routing group of it" opens the
 Routing groups page on a new group of it, added with `members: ["hunyuan/hy4"]`.
-The provider's editor names its models in no group under the tick (not once
-unticked), each a click from a group; `?view=groups&newgroup=` opens the
+The provider's editor names its models in no group under the menu (not once
+it is All models), each a click from a group; `?view=groups&newgroup=` opens the
 window on one, and the tray panel asks `window/main` for it. The page doesn't
 move, no left-border accent; English and Chinese, Chromium and WebKit.
+
+`lists-as-menu.test.cjs` picks each of the three ways a provider's models are
+in agents' lists (T_t__biu on X, #2105) from the menu in its editor: All
+models, Hide those in a routing group, Only through routing groups. Each is
+saved as picked and shown when the editor opens on it, for a preset and a
+provider of one's own; a model left to a group names it in its chip's tooltip
+and one in no group doesn't. The menu is the app's own, a pick doesn't move
+the page, and the row fits. Every language, 980 and 420 wide, Chromium and
+WebKit.
 
 `request-archive.test.cjs` turns the request archive on and off from its
 switch at the top right of the Usage page's request list (Jorben on Discord):

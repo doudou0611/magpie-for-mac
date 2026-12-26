@@ -1275,6 +1275,10 @@ type Settings struct {
 	// it left before it renews, a reset credit unspent before it runs out;
 	// once each. 0 is off.
 	ResetReminder int `json:"resetReminder,omitempty"`
+	// CheckinAlertOff stops the notification of an account's daily check-in
+	// that magpie's own tries haven't got through, or that needs the user
+	// (join_xin on X); it is told unless turned off.
+	CheckinAlertOff bool `json:"checkinAlertOff,omitempty"`
 	// TurnDoneAlert is how many seconds an agent's turn runs, from the
 	// user's prompt to its last reply, before magpie says it is done with a
 	// notification (itieniu on X): a long task set going while the user
@@ -1326,6 +1330,15 @@ type Settings struct {
 	DingTalkWebhook string `json:"dingtalkWebhook,omitempty"`
 	DingTalkSecret  string `json:"dingtalkSecret,omitempty"`
 	ServerChanKey   string `json:"serverChanKey,omitempty"`
+	// NtfyTopic is the topic alerts are published to on an ntfy server
+	// (KFCMacdonald_s on X), NtfyServer that server's address ("" is
+	// https://ntfy.sh) and NtfyToken an access token (tk_…) of that server's,
+	// for a topic that asks for one. Whoever knows a topic can read it, so it
+	// is a secret as the token is, kept as the Telegram token is; the server
+	// is none, and stays with the token made for it.
+	NtfyServer string `json:"ntfyServer,omitempty"`
+	NtfyTopic  string `json:"ntfyTopic,omitempty"`
+	NtfyToken  string `json:"ntfyToken,omitempty"`
 	// PlainNames has the model lists magpie gives agents name each model
 	// by its name alone, without its provider's or "routing group" after it
 	// (#335) — but for two in one list that would read the same, which keep
@@ -3052,6 +3065,19 @@ func defaultSettings() Settings {
 	return s
 }
 
+// defaultsRef is defaultSettings for Ref: the same one until the default
+// text size is another.
+func defaultsRef() *Settings {
+	if s := lastDefaults.Load(); s != nil && s.TextSize == DefaultTextSize() {
+		return s
+	}
+	s := defaultSettings()
+	lastDefaults.Store(&s)
+	return &s
+}
+
+var lastDefaults atomic.Pointer[Settings]
+
 func defaultSettingsOwned() Settings {
 	d := defaultSharedBase()
 	s := d.s
@@ -3062,27 +3088,35 @@ func defaultSettingsOwned() Settings {
 	return s
 }
 
-func Shared() Settings {
+func Shared() Settings { return *Ref() }
+
+// Ref is Shared read in place, for a caller on a request's path or one
+// that reads a field or two: Settings are some 5 KB, and copying them out
+// for one field, a few dozen times a request, was 3% of a short request's
+// CPU. What it points at is everyone's and is never written again once
+// given: read only, its fields included (TestNobodyWritesWhatRefGives).
+// A change of the file gives another.
+func Ref() *Settings {
 	fileMu.RLock()
 	defer fileMu.RUnlock()
 	b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil })
 	if err != nil {
 		if os.IsNotExist(err) {
-			return defaultSettings()
+			return defaultsRef()
 		}
-		return load()
+		s := load()
+		return &s
 	}
-	if s, ok := sharedFor(b); ok {
+	if s := sharedFor(b); s != nil {
 		return s
 	}
 	s, err := parse(b)
-	if err != nil {
-		return s
+	if err == nil {
+		if s := sharedFor(b); s != nil {
+			return s
+		}
 	}
-	if s, ok := sharedFor(b); ok {
-		return s
-	}
-	return s
+	return &s
 }
 
 // SharedChecked is Shared with LoadChecked's error: the settings without
@@ -3091,18 +3125,26 @@ func Shared() Settings {
 // allow list asks on every request the GUI and gateway serve, and a copy
 // each time was most of what a state poll's Settings cost.
 func SharedChecked() (Settings, error) {
+	s, err := RefChecked()
+	return *s, err
+}
+
+// RefChecked is SharedChecked read in place, as Ref is Shared's: never
+// nil, with an error too, and read only.
+func RefChecked() (*Settings, error) {
 	fileMu.RLock()
 	defer fileMu.RUnlock()
 	if !writing {
 		if b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil }); err == nil {
-			if s, ok := sharedFor(b); ok {
+			if s := sharedFor(b); s != nil {
 				return s, nil
 			}
 		} else if os.IsNotExist(err) {
-			return defaultSettings(), nil
+			return defaultsRef(), nil
 		}
 	}
-	return loadChecked()
+	s, err := loadChecked()
+	return &s, err
 }
 
 // SharedModelIDs is Shared().ModelIDs, read for each model a list is
@@ -3176,18 +3218,38 @@ type pathMemo struct {
 
 var lastPath atomic.Pointer[pathMemo]
 
-// sharedFor is the shared Settings parse keeps for contents b, when it
-// keeps them.
-func sharedFor(b []byte) (Settings, bool) {
+// sharedFor is the shared Settings parse keeps for contents b, nil when it
+// keeps others. The last ones given are found without parsed's lock, which
+// requests at once waited for each other on, and b is most often the very
+// bytes they were read from (filememo gives the same ones until the file
+// changes), which bytes.Equal sees without reading them.
+func sharedFor(b []byte) *Settings {
+	if m := sharedLast.Load(); m != nil && bytes.Equal(m.raw, b) {
+		if len(b) > 0 && &m.raw[0] != &b[0] { // read again, the same: these are what comes next
+			sharedLast.CompareAndSwap(m, &sharedAt{b, m.s})
+		}
+		return m.s
+	}
 	parsed.Lock()
 	defer parsed.Unlock()
 	if parsed.raw == nil || !bytes.Equal(parsed.raw, b) {
-		return Settings{}, false
+		return nil
 	}
-	if !parsed.normed {
-		parsed.norm, parsed.normed = parsed.s.clone().normal().clone(), true
+	if parsed.norm == nil {
+		s := parsed.s.clone().normal().clone()
+		parsed.norm = &s
 	}
-	return parsed.norm, true
+	sharedLast.Store(&sharedAt{b, parsed.norm})
+	return parsed.norm
+}
+
+// sharedLast is what sharedFor gave last. parse drops it with parsed's.
+var sharedLast atomic.Pointer[sharedAt]
+
+// sharedAt is the Settings contents raw read as.
+type sharedAt struct {
+	raw []byte
+	s   *Settings
 }
 
 // load is called with fileMu held for reading or writing.
@@ -3245,10 +3307,9 @@ func (s Settings) settleDock() Settings {
 // bytes themselves, so only the same contents read as the same settings.
 var parsed struct {
 	sync.Mutex
-	raw    []byte
-	s      Settings
-	norm   Settings
-	normed bool
+	raw  []byte
+	s    Settings
+	norm *Settings // given out (Ref), so never written: other contents get another
 }
 
 // Parse is settings.json's contents b read as Load reads them, for a
@@ -3275,7 +3336,8 @@ func parse(b []byte) (Settings, error) {
 		// only what parsed whole is kept: a last good generation read in
 		// its place is read again, as is a file that can't be read at all
 		parsed.Lock()
-		parsed.raw, parsed.s, parsed.norm, parsed.normed = bytes.Clone(b), s, Settings{}, false
+		parsed.raw, parsed.s, parsed.norm = bytes.Clone(b), s, nil
+		sharedLast.Store(nil)
 		parsed.Unlock()
 		return s.clone().normal(), nil
 	}
@@ -3323,7 +3385,7 @@ func CheckProxy(p string) error {
 	}
 	if IsSSHAddress(raw) {
 		// a login goes with it, which an address alone can't hold
-		return fmt.Errorf("an SSH server is added as a saved proxy: Settings › Network › Add proxy › SSH")
+		return fmt.Errorf("an SSH server is added as a saved proxy: Settings › Network and sharing › Add proxy › SSH")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
@@ -4021,6 +4083,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if err := CheckServerChan(s.ServerChanKey); err != nil {
 		return err
 	}
+	if err := CheckNtfy(s.NtfyServer, s.NtfyTopic, s.NtfyToken); err != nil {
+		return err
+	}
 	if math.IsNaN(s.BalanceAlert) || math.IsInf(s.BalanceAlert, 0) || s.BalanceAlert < 0 {
 		return fmt.Errorf("a balance alert is at an amount of 0 or more (0 for off), not %v", s.BalanceAlert)
 	}
@@ -4422,6 +4487,7 @@ func (s Settings) normal() Settings {
 	s.PushoverToken, s.PushoverUser = strings.TrimSpace(s.PushoverToken), strings.TrimSpace(s.PushoverUser)
 	s.DingTalkWebhook, s.DingTalkSecret = strings.TrimSpace(s.DingTalkWebhook), strings.TrimSpace(s.DingTalkSecret)
 	s.ServerChanKey = strings.TrimSpace(s.ServerChanKey)
+	s.NtfyServer, s.NtfyTopic, s.NtfyToken = NormalNtfy(s.NtfyServer, s.NtfyTopic, s.NtfyToken)
 	// a reply's model name: memberModel, as a magpie before replyModel
 	// kept it, when replyModel isn't set, and kept beside it for that
 	// magpie

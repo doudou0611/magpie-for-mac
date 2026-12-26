@@ -65,7 +65,8 @@ func keyAllows(r *http.Request, p provider.Provider) func(model string) bool {
 	if !held {
 		return nil
 	}
-	return func(model string) bool { return modelAllowed(who, p, model) }
+	on := p // p itself, taken by the func, went to the heap for every request
+	return func(model string) bool { return modelAllowed(who, on, model) }
 }
 
 // keyListHolds is keyHolds for a list of models shown to the key: a
@@ -520,10 +521,12 @@ func keyAllowed(r *http.Request, es []provider.Entry) []provider.Entry {
 // nothing stands in for it for the key (luckymanjc on Discord, 11-05: a
 // key held to every Codex model and his three accounts, his Remote
 // magpie's, was listed GPT-6-Luna alone, the one Codex model no group of
-// his listed alone). off is the list's own picks (ModelOff), nil for
-// none; a model they leave out stays out.
-func keyListed(r *http.Request, shown []provider.Entry, off func(string) bool) []provider.Entry {
-	shown = notesUntold(r, keyHeldListed(r, shown, off))
+// his listed alone). So is one its provider leaves to the groups that have it
+// (Provider.HideGrouped). agent is whose list it is, "" no agent's; off is
+// the list's own picks (ModelOff), nil for none; a model they leave out
+// stays out.
+func keyListed(r *http.Request, agent string, shown []provider.Entry, off func(string) bool) []provider.Entry {
+	shown = notesUntold(r, keyHeldListed(r, agent, shown, off))
 	// a list not made for the agent asking (CatalogOf), and what a group
 	// stood in for, still have the providers kept from it
 	if kept := provider.KeptFrom(heldAs(r)); kept != nil {
@@ -550,12 +553,12 @@ func notesUntold(r *http.Request, shown []provider.Entry) []provider.Entry {
 }
 
 // keyHeldListed is keyListed with the notes as they are.
-func keyHeldListed(r *http.Request, shown []provider.Entry, off func(string) bool) []provider.Entry {
+func keyHeldListed(r *http.Request, agent string, shown []provider.Entry, off func(string) bool) []provider.Entry {
 	who, held := keyListHolds(r)
 	if !held && (!withGatewayKey(r) || !provider.GroupsBound()) {
 		return shown
 	}
-	if ins := provider.GroupStandIns(); len(ins) > 0 {
+	if ins := provider.GroupStandIns(agent); len(ins) > 0 {
 		find := provider.GroupFinder()
 		given := func(id string) bool {
 			g, ms, ok := find(id)

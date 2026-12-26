@@ -181,9 +181,9 @@ func draftUser(ask DraftAsk, ms []rated, ds []Entry, missing []string, groups []
 		e := m.e
 		fmt.Fprintf(&b, "%s | %s | %s", e.ID, cmp.Or(e.Name, e.Model), e.Provider.Name)
 		in, out := 0.0, m.out
-		if pr, ok := makerPriceIn(st, e.Provider.ID, e.Model); ok {
+		if pr, ok := makerPriceIn(*st, e.Provider.ID, e.Model); ok {
 			in = pr.Input
-		} else if pr, ok := priceOf(st, *e.Provider, true, e.Model, time.Time{}); ok {
+		} else if pr, ok := priceOf(*st, *e.Provider, true, e.Model, time.Time{}); ok {
 			in = pr.Input
 		}
 		if out > 0 {
@@ -261,6 +261,10 @@ func draftOf(g Group) DraftAnswer {
 	return DraftAnswer{Name: g.Name, ID: g.ID, Members: g.Members, Routing: g.Routing, Weights: joinWeights(g.Weights, g.WeightTenths), Rules: g.Rules, Classifier: g.Classifier}
 }
 
+// errDraftEmpty is an answer with no words in it: a model that spent its
+// whole reply on thinking.
+var errDraftEmpty = errors.New("the answer is empty")
+
 // readDraftAnswer is the JSON object in a model's answer: fenced or not,
 // with words around it or not.
 func readDraftAnswer(answer string) (DraftAnswer, error) {
@@ -268,6 +272,9 @@ func readDraftAnswer(answer string) (DraftAnswer, error) {
 	s := strings.TrimSpace(answer)
 	if i := strings.Index(s, "</think>"); i >= 0 {
 		s = s[i+len("</think>"):]
+	}
+	if strings.TrimSpace(s) == "" {
+		return a, errDraftEmpty
 	}
 	i, j := strings.Index(s, "{"), strings.LastIndex(s, "}")
 	if i < 0 || j < i {
@@ -429,6 +436,10 @@ func DraftGroup(ctx context.Context, ask DraftAsk, model func(ctx context.Contex
 		}
 		user = draftUser(ask, ms, ds, missing, groups) + "\n\nYour answer was:\n" + strings.TrimSpace(answer) +
 			"\n\nmagpie refused it: " + err.Error() + "\nAnswer again with the whole JSON object, fixed."
+	}
+	if errors.Is(why, errDraftEmpty) {
+		// nothing of the group was refused: what helps is another model
+		return Draft{}, fmt.Errorf("the model answered with nothing, asked %d times; try another model, or less thinking", DraftTries)
 	}
 	return Draft{}, fmt.Errorf("the model's group was refused %d times: %w", DraftTries, why)
 }
