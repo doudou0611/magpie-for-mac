@@ -221,7 +221,9 @@ type Key struct {
 	// Library lets the key write the Library's instructions and skills
 	// through the management API's /library/ routes, and nothing else
 	// there (new_niu_ma on X): AdminLocal from this computer only,
-	// AdminAny from the network too; "" for none. A key that manages
+	// AdminAny from the network too; "" for none. From the network the
+	// router's run_code asks for AdminAny too, to save a script as a skill
+	// (gateway.hubSaveWhy). A key that manages
 	// magpie doesn't get it with Admin, nor this one Admin with it: the
 	// instructions go into every agent's prompt here and a skill is what
 	// an agent runs, which managing providers and keys doesn't give. Only
@@ -580,7 +582,7 @@ func LANSecret() string {
 	// not shared, the usual case, is told by the settings alone, before
 	// the lock: taken first, every agent's sync (keeping) made and locked
 	// caller-keys.json.lock, ~100 times in a start's first 20s (#1665)
-	if !settings.Shared().LAN {
+	if !settings.Ref().LAN {
 		return ""
 	}
 	mu.Lock()
@@ -807,7 +809,7 @@ func Update(action string, in Change) (string, error) {
 		if i < 0 {
 			return "", errors.New("Key not found")
 		}
-		defaultKey := keys[i].LAN || keys[i].ID == settings.Shared().LANKeyID
+		defaultKey := keys[i].LAN || keys[i].ID == settings.Ref().LANKeyID
 		if defaultKey {
 			keys[i].LAN = true
 		}
