@@ -173,9 +173,13 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			if to := codexSuggestionsTo(r, agentOf(r), kind, model); to != "" {
 				r = withSuggestionsAsked(r, model)
 				body, model = withModel(body, to), to
-			} else if to := s.codexSuggestionsBeside(r, agentOf(r), kind, model, model, body); to != "" {
+			} else if to, why := s.codexSuggestionsBeside(r, agentOf(r), kind, model, model, body); to != "" {
 				// none set: the model asked for, from the provider the
-				// conversation is on
+				// conversation is on, or the stand-in for it, the model
+				// asked kept for the trace
+				if why != "" {
+					r = withMemoryMoved(r, model, why)
+				}
 				body, model = withModel(body, to), to
 			}
 			// a subagent on one of Codex's own models, put on the model
@@ -271,6 +275,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			// a compaction another provider sealed: the sign-in can't
 			// read it, and nothing here can compact it but its writer
 			if cp, foreign := foreignToSignin(body); foreign {
+				hideName(r.Context(), cp.Who)
 				writeError(w, provider.Responses, 400, checkpointError(model, cp))
 				return
 			}
@@ -362,6 +367,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		// on codex-auto-review answered 400 invalid_encrypted_content)
 		if cp, foreign := foreignToSignin(body); foreign {
 			if !compactionAside(kind, model) {
+				hideName(r.Context(), cp.Who)
 				writeError(w, provider.Responses, 400, checkpointError(model, cp))
 				return
 			}
@@ -1020,6 +1026,7 @@ func (s *Server) compactCapped(ctx context.Context, on *provider.Provider, model
 	c.capped = h
 	ws := toldTo(withKey(ctx), barredOf([]candidate{c}, &c.p, false, provider.Responses, nil))
 	if cp, ok := checkpointOf(body); ok && sealed {
+		hideName(ctx, cp.Who)
 		msg, back := checkpointCappedError(model, cp, ws, now)
 		return msg, back, true
 	}
@@ -1143,6 +1150,7 @@ func sealedCompact(r *http.Request, model string, body []byte) (writer *provider
 	// writer gone it answers with the reason, for one on and serving the
 	// seal's model its answer is checkpointNotRouted — its own words for a
 	// healthy writer (native_compaction.go)
+	hideName(r.Context(), cp.Who)
 	why, _ := checkpointGone(model, "account", cp)
 	healthy, _ := checkpointNotRouted(model, "")
 	if why != healthy {
@@ -1918,11 +1926,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			hw.thinkingShown = true
 			out = hw
 		}
-		for k, vs := range res.Header {
-			if !hopHeader(k) {
-				out.Header()[k] = vs
-			}
-		}
+		passHead(out, res.Header, hopHeader)
 		// the model the backend ran it on, said only when it isn't the
 		// one magpie sent: one magpie moved the turn to is no flag on
 		// the account (backendMovedTo)
@@ -2946,6 +2950,7 @@ func (s *Server) askCodexList(rctx context.Context, h http.Header, query string,
 		codexLists.Unlock()
 		close(done)
 	}()
+	defer contained("Codex's model list")
 	u := provider.CodexBase + "/models"
 	if query != "" {
 		u += "?" + query
@@ -3049,6 +3054,7 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
 	if deny != nil {
 		// a sign-in to renew is Codex's to see
 		w.Header().Set("Content-Type", deny.Header.Get("Content-Type"))
+		notAPage(w.Header())
 		w.WriteHeader(deny.StatusCode)
 		w.Write(denyBody)
 		return
@@ -3121,23 +3127,12 @@ func codexMerged(own []any, cached, audio bool) []any {
 	// the windows the user set on the codex provider, as /v1/models says
 	// them (#674); a cached entry, which keeps what magpie handed Codex
 	// last, takes the account's own list's back when none is set
-	window, capAt := provider.CodexNativeWindow(cached), settings.Ref().ContextCap
 	// and the thresholds the user set there, which Codex compacts at
 	// within that window
-	compact := provider.CodexNativeCompact()
+	sizes := provider.CodexNativeSizes(cached)
 	for _, m := range own {
 		if o, ok := m.(map[string]any); ok {
-			slug, _ := o["slug"].(string)
-			base, _ := o["context_window"].(float64) // decoded backend or cache JSON
-			top, _ := o["max_context_window"].(float64)
-			if n, most, ok := window(slug, int(base), int(top)); ok {
-				codexcat.Window(o, n, most)
-			} else {
-				// none the user set: the longest context for every model
-				// holds (settings.ContextCap)
-				codexcat.Cap(o, capAt)
-			}
-			codexcat.Compacts(o, compact(slug), cached)
+			sizes(o)
 		}
 	}
 	// The backend lists every model the ChatGPT account can reach. When the

@@ -270,6 +270,7 @@ function routingPage(part) {
     groupBar.append(b);
     return b;
   });
+  groupBar.hidden = true; // no words on them till the first requests come: renderHist shows it
   const actHead = el("div", "row-head"), actNote = el("span", "note");
   const acts = el("div", "list rt-acts");
   const actLabel = el("span", "label");
@@ -853,7 +854,7 @@ function routingPage(part) {
   const quota = (w, used, left, vars, model = "") => w.balance != null ? t(left, { n: balText(w), ...vars }) + lapses(w)
     : (w.usedWindow ? usedShort(w, model) + " " : "") + (w.limit > 0 ? quotaCount(w) + " · " : "") + t(quotaLeft ? left : used, { n: pct(share(w)), ...vars });
   const fill = (w) => Math.max(0, Math.min(100, share(w))) + "%";
-  const FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", canceled: "canceled", foreign: "another account's reasoning", floor: "reply too short", verify: "needs verification", refused: "refused (safety filter)", shape: "request not understood", sight: "images not taken", proxy: "proxy not reachable", unreached: "no reply from its host", offline: "network down", overloaded: "servers overloaded", local_capacity: "local plugin capacity", plugin_runtime: "Bun not ready", effort: "reasoning effort not in its plan", overflow: "too long for its model", room: "reply limit didn't fit", slow: "slow to start", prompt: "agent's prompt turned away", restricted: "account restricted by the vendor", suspended: "suspended by the vendor" };
+  const FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", canceled: "canceled", foreign: "another account's reasoning", floor: "reply too short", verify: "needs verification", refused: "refused (safety filter)", shape: "request not understood", sight: "images not taken", proxy: "proxy not reachable", unreached: "no reply from its host", offline: "network down", overloaded: "servers overloaded", local_capacity: "local plugin capacity", plugin_runtime: "Bun not ready", plugin_unsafe: "plugin update needed", effort: "reasoning effort not in its plan", overflow: "too long for its model", room: "reply limit didn't fit", slow: "slow to start", prompt: "agent's prompt turned away", restricted: "account restricted by the vendor", suspended: "suspended by the vendor" };
   // a refusal the vendor called a rate limit, resting as out of quota
   // until the time it named (Rest.Rate), says rate limited: WorkBuddy's
   // per-model "频率限制" read as the account's quota used up, its credits
@@ -2237,17 +2238,6 @@ function routingPage(part) {
     } else add("vendor", "Reading the reply", (tr.ms || 0) - head);
     return out;
   }
-  // deciding: the ms a request waited on its group's classifier, and on
-  // those of the groups in it, before its first try; an answer given
-  // before for the same message took no asking (Classified.cached)
-  function deciding(r) {
-    let ms = 0;
-    for (const x of [r.rule, ...(r.nested || []).map((n) => n.rule)]) {
-      const c = x?.classified;
-      if (c && !c.cached && c.ms > 0) ms += c.ms;
-    }
-    return ms;
-  }
   // why a run was claude -p, by gateway.claudePrint's code
   const ENTRY_WHY = {
     off: "the interactive mode is turned off",
@@ -2453,6 +2443,10 @@ function routingPage(part) {
       return r.tries[i + 1]
         ? t("{who}: magpie's local plugin host had no free call slot, so the request never reached the vendor and moves to a non-plugin candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
         : t("{who}: magpie's local plugin host had no free call slot, so the request never reached the vendor, and {agent} gets the local capacity error. Nothing is wrong with {who}, so it doesn't rest.", { who: name, agent });
+    if (tr.fail === "plugin_unsafe")
+      return r.tries[i + 1]
+        ? t("{who}: a message sent to the installed version of its plugin can run commands on this computer, so magpie didn't send the request, and it moves to the next candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
+        : t("{who}: a message sent to the installed version of its plugin can run commands on this computer, so magpie didn't send the request, and {agent} gets the error. Update the plugin on the Plugins page if magpie hasn't yet. Nothing is wrong with {who}, so it doesn't rest.", { who: name, agent });
     if (tr.fail === "plugin_runtime")
       return r.tries[i + 1]
         ? t("{who}: Bun, which magpie's plugins run on, isn't on this computer yet, so the request never reached the vendor and moves to a non-plugin candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
@@ -2688,6 +2682,7 @@ function routingPage(part) {
   const playing = new Map(); // the routes being played → the gen playing each
   let rp = null;            // a replay playing: see replay
   let day = "", days = [], past = [], pastCut = false; // a kept day looked at ("" for live), the days kept, its routes
+  let opened = 0; // the request another page opened here (openRoute) before the trace had it
   let tallies = null; // today's counts per account or key, from the history read (#3351); live only
   // the providers there are now, by their ids and the ids they had before
   // a rename, from the same read; null when it didn't say
@@ -5709,7 +5704,7 @@ function routingPage(part) {
       if (tr.wire) items.push([t("Sent to the vendor as {model}", { model: tr.wire }), "aside wire-said"]);
       // where its time went, once it is done: the first try's has the
       // request's masking and its classifiers' wait before it
-      const dec = i === 0 ? deciding(r) : 0;
+      const dec = i === 0 ? decidingMs(r) : 0;
       const timed = i === 0 && (r.masking > 0 || dec > 0) ? { ...tr, masking: r.masking, deciding: dec } : tr;
       const when = tr.done && timeSaid(timed);
       if (when) items.push([when, "aside time", timed]);
@@ -5943,26 +5938,10 @@ function routingPage(part) {
     say(toldOf(r, affWhy(r, true) || ruleWhy(r, true) || firstWhy(r)));
   }
 
+  // names.js's routeOf looks among this window's routes first
+  window.liveRoute = (id) => routes.get(id);
   // o.context: opened to see its context window (the Usage page's
   // Context tab), which shows unfolded for it
-  // routeDeciding: how long a request waited on its groups' classifiers,
-  // for the Usage page's details, which split it out of "In magpie": its
-  // route read once, from this window's routes or the routing history
-  // routeOf: a request's route, for the Usage page's details, read once,
-  // from this window's routes or the routing history (null when neither
-  // has it): what a group's classifiers took, and the model its usage said
-  // it was counted against (counted), are kept there and not in the ledger
-  const read = new Map();
-  window.routeOf = (id, time) => {
-    const r = routes.get(id);
-    if (r) return Promise.resolve(r);
-    if (!read.has(id)) {
-      read.set(id, fetch("api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(String(time).slice(0, 10)))
-        .then((res) => res.ok ? res.json() : null).catch(() => null));
-    }
-    return read.get(id);
-  };
-  window.routeDeciding = (id, time) => window.routeOf(id, time).then((x) => x ? deciding(x) : 0);
   window.openRoute = async (id, time, o = {}) => {
     let r = routes.get(id);
     if (!r) {
@@ -5975,34 +5954,18 @@ function routingPage(part) {
     day = routes.has(id) ? "" : r.time.slice(0, 10);
     if (day) {
       await loadDays(day);
-      if (!past.some((x) => x.id === id)) past.push(r);
+      // the trace may have come meanwhile, with this one in it
+      if (routes.has(id)) { r = routes.get(id); day = ""; past = []; }
+      else if (!past.some((x) => x.id === id)) past.push(r);
     }
     if (!matchesPurpose(r)) purpose = [];
     offline("");
     window.show("routing");
     if (o.context) ctxFor = r.id;
     pick(r);
+    opened = day ? r.id : 0;
   };
 
-  // what a call was for when it isn't a turn of the conversation, as
-  // Codex names it (x-openai-subagent): its own guardian review of an
-  // approval, a thread's title, memories… — each on the model Codex picks
-  // for it, so a list of Luna calls under a Sol composer reads as it is.
-  // A web search is magpie's own, run for a model that can't search on the
-  // model it searches with (a DeepSeek chat showing GPT calls, #314)
-  const knownKind = (k) => Object.hasOwn(REQUEST_KINDS, k) ? REQUEST_KINDS[k] : null;
-  const kindName = (k) => knownKind(k) ? t(knownKind(k).name) : k;
-  window.kindName = kindName; // the Usage page's Requests say it too (#714)
-  // The catalog is generated from usage.PurposeKinds; unknown names stay literal.
-  const purposeOf = (kind) => !kind ? "unmarked" : knownKind(kind)?.purpose || "kind:" + kind;
-  const purposeOptions = (ids, selected) => [...new Set([...ids, ...(selected ? [selected] : [])])].sort().map((id) => {
-    const kind = id.slice(5);
-    return { v: id, name: id === "unmarked" ? t("Unmarked") : kindName(kind), note: id === "unmarked"
-      ? t("No purpose was recorded; this may be a conversation turn or an older record.")
-      : knownKind(kind) ? "" : t("Unrecognized request purpose") };
-  });
-  window.purposeOf = purposeOf;
-  window.purposeOptions = purposeOptions;
   // a Claude Code subagent's turn, Desktop's or a terminal's, names no kind
   // (Route.SubagentID): it is tagged and told as Codex's subagents are, its
   // purpose left unmarked as the ledger keeps it
@@ -6021,16 +5984,6 @@ function routingPage(part) {
     k.title = swapWhy(tr);
     return k;
   }
-  // ClinePass names a reply by its virtual model config
-  // (vmc/cw-glm-53-fallbacks, vmc/deepseek-v4p1-flash-1017-contributor-
-  // fallbacks): usage.ClineServing reads the model asked for in it, so a
-  // ClinePass reply marked swapped named another model's config and is said
-  // as any swap is, here and on the Usage page's Requests (leon38998 on
-  // Discord, 12-03); who answered is its Upstream tag
-  function swapWhy(tr) {
-    return t("The vendor was asked for {sent}, but its reply says {served} answered: likely another model. The same model under a dated name or spelled otherwise isn't marked.", { sent: tr.model, served: tr.served });
-  }
-  window.swapWhy = swapWhy; // the Usage page's Requests say it too
   // a try that asked a remote magpie for one of its routing groups: the
   // reply names the member the group routed to, which is the group
   // picking, not a swap — shown plain, as a model that answered
@@ -6039,8 +5992,6 @@ function routingPage(part) {
     k.title = routedWhy(tr);
     return k;
   }
-  const routedWhy = (tr) => t("{sent} is a routing group of the remote magpie, and it routed the request to {served}: the group picking one of its models, not the vendor swapping the model.", { sent: tr.model, served: tr.served });
-  window.routedWhy = routedWhy;
   // the provider an aggregator (OpenRouter …) said answered behind it:
   // DeepInfra, Novita… (leslie_luo on Discord)
   function upstreamTag(tr) {
@@ -6087,6 +6038,7 @@ function routingPage(part) {
       case "stand-in": return t("{agent} asked for {model}, which magpie doesn't serve; magpie served it on {to}, the model its config names.", v);
       case "codex-turn": return t("{agent} asked for {model} for a call of its own, which magpie doesn't serve; magpie served it on {to}, the model its last turn was answered on.", v);
       case "codex-follow": return t("{agent} asked for {model}, one of its own default models, for its memories, and its config names no model for them; magpie served it on {to}, the model of its conversation.", v);
+      case "codex-small": return t("{agent} asked for {model}, which no provider of its conversation serves; magpie served it on {to}, the stand-in set for Codex’s small model.", v);
       case "codex-suggestions": return t("{agent} asked for {model} to suggest prompts for its home page; magpie served it on {to}, the model set for Codex’s prompt suggestions.", v);
       case "dsh-compact": case "codex-compact": return t("{agent} asked for {model} to compact its conversation; magpie served it on {to}, the model set for its compaction.", v);
       case "dsh-compact-rested": return t("{agent} asked for {model} to compact its conversation, and its provider is out of its limit; magpie served it on {to}, the same model from another provider.", v);
@@ -8167,12 +8119,19 @@ function routingPage(part) {
   // out, the newest went without, and with requests coming every 90ms
   // the magpies looked to vanish at random (unscientific-9 on Discord).
   // One flying off has let go: it isn't counted.
-  const ALOFT = 8, SCROLLED = 300;
+  const ALOFT = 8, STAGE = 24, SCROLLED = 300;
   const aloft = new Set(); // the magpies carrying, the oldest first
+  const leaving = new Set();
   function bird(kind) {
     if (!shown()) return null;
     for (const b of aloft) if (!b.isConnected) aloft.delete(b);
     if (aloft.size >= ALOFT) away(aloft.values().next().value, true);
+    // A burst can fill the stage before the oldest fade's timer runs.
+    if (aloft.size + leaving.size >= STAGE) {
+      const old = leaving.values().next().value;
+      leaving.delete(old);
+      old.remove();
+    }
     const g = document.createElementNS(NS, "g");
     // with motion reduced the magpie doesn't fly or beat its wings: it fades
     // in where the dot is put and fades out (routing.css .calm)
@@ -8202,13 +8161,15 @@ function routingPage(part) {
     if (!b || b._off) return; // on its way already
     b._off = true;
     aloft.delete(b);
+    if (!b.isConnected) return;
+    leaving.add(b);
     // a calm one has been put down, not flown: it stays a while to be seen
     // one not kept is away at once: with its class a frame late, a frame
     // could show more than ALOFT carrying, the ones let go among them
     const wait = b.classList.contains("calm") && !now ? 700 : 0;
     if (wait) setTimeout(() => b.classList.add("away"), wait);
     else b.classList.add("away");
-    setTimeout(() => b.remove(), wait + 450);
+    setTimeout(() => { leaving.delete(b); b.remove(); }, wait + 450);
   }
   // coin: what a route of a routing group saved, floating up from its
   // agent as the answer comes home (the owner, 12-04: 一旦检测到这个路由行为
@@ -8405,6 +8366,7 @@ function routingPage(part) {
   // clears up after itself
   function stopPlays() {
     gen++; flying.clear(); holds.clear(); rests.clear(); playing.clear();
+    aloft.clear(); leaving.clear();
     for (const p of sky.querySelectorAll(".pkt, .rt-flier, .rt-coin")) p.remove();
     wake();
   }
@@ -8862,6 +8824,15 @@ function routingPage(part) {
         fresh = fresh.filter((id) => routes.has(id));
         if (moved.some((id) => routes.has(id))) numbers = false;
         if (routes.size !== had) numbers = false; // one gone: the list is another
+        // one opened from another page before this trace was read stands
+        // among its day's: the trace has it, so it stands among the live ones
+        // (the newest offered "Back to live", #5048)
+        if (opened && day && pinned?.id === opened && routes.has(opened)) {
+          day = ""; past = [];
+          pinned = opened === newest()?.id ? null : routes.get(opened);
+          numbers = false; // the list is another
+        }
+        opened = 0;
         const back = caught;
         caught = false;
         loaded = true;
@@ -9502,7 +9473,7 @@ function routingPage(part) {
     // the lines and Hide plans are in that draw, not in one a moment later
     // that moves the page down (chen on Discord); a slow read is not
     // waited for
-    const first = !groups && view === "groups", merge = first && !window.mergeQuotas && quotaAllJS();
+    const first = !groups && (view === "groups" || window.pageComing === "groups"), merge = first && !window.mergeQuotas && quotaAllJS();
     let next;
     try { next = groupsFrom(await api("groups")); } catch { return; }
     const wait = first && !groups ? [merge, quotas == null && quotasLoading].filter(Boolean) : [];
@@ -14630,6 +14601,7 @@ function routingPage(part) {
       // its box
       const smart = el("button", "text rt-gsmartbtn rt-gsmartedit");
       smart.type = "button";
+      smart.dataset.scrollEndsClear = "";
       smart.append(svg(SPARK, 13, 1.4), el("span", "", t("Smart edit")));
       smart.title = t("Say what to change and magpie drafts it from your models");
       smart.setAttribute("aria-label", t("Smart edit"));
@@ -14638,6 +14610,7 @@ function routingPage(part) {
       // History: the versions kept, to compare and go back to
       const hist = el("button", "text rt-gsmartbtn rt-ghistbtn");
       hist.type = "button";
+      hist.dataset.scrollEndsClear = "";
       hist.append(svg(HIST_ICON, 13, 1.4), el("span", "", t("History")));
       hist.title = t("Each version of {name} saved, to compare and go back to", { name: g.name });
       hist.onclick = (e) => { e.stopPropagation(); openHistory(g); };
@@ -17330,9 +17303,10 @@ function routingPage(part) {
   // a magpie://group link (groupView): the shared group's preview, once
   const askedShare = document.body.classList.contains("window") && params.get("shared");
   if (askedShare) { params.delete("shared"); history.replaceState(null, "", "?" + params); }
-  if (askedGroup) loadGroups().then(() => window.newGroupWith(askedGroup, ""));
-  else if (askedShare) loadGroups().then(() => openImport({ source: askedShare }));
-  else loadGroups();
+  // groupsRead: for one who reads this script to ask it about them (windowparts.js)
+  window.groupsRead = loadGroups();
+  if (askedGroup) groupsRead.then(() => window.newGroupWith(askedGroup, ""));
+  else if (askedShare) groupsRead.then(() => openImport({ source: askedShare }));
 
   // ---------- where the reader is, as requests come ----------
   // Every request redraws what is above the lists: the stage gains or

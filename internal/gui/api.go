@@ -907,6 +907,10 @@ type settingsJSON struct {
 	// whether the Codex app read it then, whose own experiment can turn
 	// background compaction off in its threads (agent.CodexAsyncApp)
 	CodexAsyncApp bool `json:"codexAsyncApp,omitempty"`
+	// where the background compaction and the normal one start on the
+	// model Codex runs, and a share that starts the first early enough,
+	// while background compaction is on (agent.CodexAsyncPointsNow)
+	CodexAsyncAt *agent.CodexAsyncPoints `json:"codexAsyncAt,omitempty"`
 	// the keys this machine's Codex config has that Codex reads before
 	// Long conversations (model_context_window,
 	// model_auto_compact_token_limit; agent.CodexCompactHeld), written
@@ -1252,6 +1256,7 @@ func settingsState() settingsJSON {
 	s.CodexWarmed, s.ClaudeWarmed = latest(provider.CodexWarmed()), latest(provider.ClaudeWarmed())
 	s.CodexUsers, s.ClaudeUsers = loginUsers("codex"), loginUsers("claude")
 	s.CodexAsyncHeld, s.CodexAsyncApp = agent.CodexAsyncHeld(), agent.CodexAsyncApp()
+	s.CodexAsyncAt = agent.CodexAsyncPointsNow("")
 	s.CodexCompactKeys = codexKeysText(agent.CodexCompactHeld(""))
 	s.ClaudeCache = claudeCacheState()
 	s.ClaudeAttribution = agent.ClaudeAttribution("")
@@ -1313,7 +1318,7 @@ func settingsState() settingsJSON {
 	s.TranslateMissing = translateMissing(s.Translate)
 	s.TranslateSkillsTo = skillsStateOf(s.Settings, s.TranslateAuto)
 	s.GroupDraftMissing = translateMissing(s.GroupDraft)
-	for _, v := range []string{s.CodexTitles, s.CodexDescriptions, s.CodexPredictions, s.CodexSuggestions, s.CodexAutoReview, s.RedactRouteTo} {
+	for _, v := range []string{s.CodexTitles, s.CodexDescriptions, s.CodexPredictions, s.CodexSuggestions, s.CodexSmallModel, s.CodexAutoReview, s.RedactRouteTo} {
 		if strings.Contains(v, "/") && translateMissing(v) != "" {
 			s.PicksMissing = append(s.PicksMissing, v)
 		}
@@ -1491,8 +1496,12 @@ func revalidated(next http.Handler) http.Handler {
 			next.ServeHTTP(rw, r)
 			return
 		}
-		if r.URL.Path == "/" && r.URL.Query().Get("mode") == "panel" {
-			page = panelPage(page)
+		if r.URL.Path == "/" {
+			if r.URL.Query().Get("mode") == "panel" {
+				page = panelPage(page)
+			} else {
+				page = mainPage(page)
+			}
 			sum = sha256.Sum256(page)
 		}
 		rw.Header().Set("ETag", `"`+hex.EncodeToString(sum[:12])+`"`)
@@ -3125,6 +3134,25 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			}
 		}
 		if err := provider.SetCodexSuggestionsModel(v); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// the model standing in for Codex's small one where the conversation's
+	// providers lack it (#11705): "" for none, or a model's id
+	mux.HandleFunc("POST /api/settings/codex-small", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v := strings.TrimSpace(in.Model)
+		if v != "" && !slices.ContainsFunc(provider.Served(), func(e provider.Entry) bool { return e.ID == v || e.Group != "" && provider.SameRef(e.ID, v) }) {
+			fail(rw, fmt.Errorf("no model %s to stand in for Codex's small model", v))
+			return
+		}
+		if err := provider.SetCodexSmallModel(v); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -5346,6 +5374,11 @@ func fail(rw http.ResponseWriter, err error) {
 		out["error"] = redactProxyErr(out["error"])
 		out["said"] = unreachableSaid[unreachable.Proxy != ""]
 	}
+	// a remote MCP server whose metadata names another server's sign-in
+	var other *mcpauth.OtherResourceError
+	if errors.As(err, &other) {
+		out["code"], out["said"], out["host"], out["resource"] = "other_resource", otherResourceSaid, other.Host, other.Resource
+	}
 	// a switch of agy's sign-in refused while agy or the Antigravity app
 	// runs on it (#1908): what runs, said in the reader's language
 	var agyRunning *provider.AgyRunning
@@ -5626,6 +5659,10 @@ var unreachableSaid = map[bool]string{
 	false: "magpie got no answer from {host}, going direct with no proxy, so the sign-in couldn't start. The server's sign-in isn't the problem: the network between this computer and {host} is. Give magpie a proxy in Settings › Network and sharing, or try another network, then click Sign in again ({detail})",
 	true:  "magpie got no answer from {host} through the proxy {proxy}, so the sign-in couldn't start. The server's sign-in isn't the problem: the way to {host} is. Check that the proxy reaches {host}, or pick another in Settings › Network and sharing, then click Sign in again ({detail})",
 }
+
+// otherResourceSaid is what the page says for mcpauth.OtherResourceError:
+// an i18n.js key like bunSaid's, with {host} and {resource} from the reply
+const otherResourceSaid = "{host} says its sign-in is for another server, {resource}. Signing in would give {host} the access meant for that server, so magpie doesn't. Check the address with the server's vendor"
 
 // optionsTooLargeSaid and tooLargeSaid are what the page says for a
 // plugin's options over plugin.MaxOptions and for a request over its

@@ -6609,9 +6609,9 @@ function renderProviders(quiet) {
     if (!key.title.includes(label)) key.title = (p.account && !lapsed ? accountPlan(p.account) : label) + " · " + key.title;
     const chev = el("span", "chev");
     chev.append(svg(CHEV_R, 11, 1.7));
-    // a provider on is listed, and tried, in the order the user puts it in
+    // a provider is listed, and tried, in the order the user puts it in
     // (#499): its logo is the handle, as an agent row's is
-    row.append(p.off ? icon(p.icon || "generic") : providerHandle(p, row), who, uses, key, providerSwitch(p), chev);
+    row.append(providerHandle(p, row), who, uses, key, providerSwitch(p), chev);
     // right-click: Move to Top, Move Up, Move Down, Move to Bottom (#1614),
     // Move to group, Remove (pvgroups.js); a row switched off too
     row.oncontextmenu = (ev) => { ev.preventDefault(); pvg().then(() => self.pvMenu?.(row.querySelector(".pv-handle") || row.firstChild, p, { x: ev.clientX, y: ev.clientY })); };
@@ -6667,14 +6667,15 @@ function renderProviders(quiet) {
 const pvIds = () => new Set((providers?.providers || []).map((p) => p.id));
 const pvMarkAdded = (w) => { const ids = [...pvIds()].filter((id) => !w.has(id)); ids.length && import("./pvadded.js").then(() => pvAddedQueue(ids), () => {}); };
 
-// providerHandle is an on row's logo and its handle (#499): drag, or
-// Alt+↑/↓, sets the order providers are tried in; a click opens the row.
+// providerHandle is a row's logo and its handle (#499): drag, or Alt+↑/↓,
+// sets the order providers are tried in; a click opens the row. One off
+// moves among the ones off (chen on Discord).
 let providerArranging = false;
 function providerHandle(p, row) {
   const b = el("button", "ag-handle pv-handle");
   b.type = "button";
   b.setAttribute("aria-label", t("Arrange {agent}", { agent: p.name }));
-  b.title = t("Drag to reorder — a model several providers serve goes to the higher one first · Alt+↑/↓ to move") + " · " + t("right-click to move it to the top or the bottom");
+  b.title = p.off ? t("Drag to reorder · Alt+↑/↓ to move") : t("Drag to reorder — a model several providers serve goes to the higher one first · Alt+↑/↓ to move") + " · " + t("right-click to move it to the top or the bottom");
   b.append(icon(p.icon || "generic"));
   b.onkeydown = (e) => {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
@@ -6682,7 +6683,7 @@ function providerHandle(p, row) {
     e.stopPropagation();
     const up = e.key === "ArrowUp";
     // Alt+Shift+↑/↓: all the way to the top or the bottom
-    if (e.shiftKey) arrangeProvider(p.id, up ? 0 : onProviderIds().length - 1, true);
+    if (e.shiftKey) arrangeProvider(p.id, up ? 0 : onProviderIds(p.off).length - 1, true);
     else stepProvider(p.id, up ? -1 : 1, true);
   };
   b.addEventListener("click", (e) => { if (b.dataset.dragged) { e.stopPropagation(); e.preventDefault(); } });
@@ -6690,9 +6691,9 @@ function providerHandle(p, row) {
     if (providerArranging) return;
     // among the rows of its own list: no group's, or its group's
     const list = row.parentElement;
-    const rows = [...list.children].filter((r) => r.matches(".provider:not([hidden], .off)"));
+    const rows = pvMates(row);
     providerArranging = dragRows(e, b, row, list, rows,
-      (to) => arrangeProvider(p.id, shownToOn(rows[to]?.dataset.id)), () => { closeProtoMenu(); closeAgentMenu(); }, () => {
+      (to) => arrangeProvider(p.id, onProviderIds(p.off).indexOf(rows[to]?.dataset.id)), () => { closeProtoMenu(); closeAgentMenu(); }, () => {
         providerArranging = false;
         if (accountRenderPending && !accountArranging) { accountRenderPending = false; renderProviders(); }
       });
@@ -6700,14 +6701,14 @@ function providerHandle(p, row) {
   return b;
 }
 
-// While searching, a row moves among those shown, in its own group.
-const onProviderIds = () => providers.providers.filter((x) => !x.off).map((x) => x.id);
-const shownProviderIds = (id) => [...$(`.row.provider[data-id="${CSS.escape(id)}"]`)?.parentElement.children || []].filter((r) => r.matches(".provider:not([hidden], .off)")).map((r) => r.dataset.id);
-const shownToOn = (id) => (id ? onProviderIds().indexOf(id) : -1);
+// While searching, a row moves among those shown, in its own group; the
+// ones on and the ones off each keep to their own.
+const onProviderIds = (off) => providers.providers.filter((x) => !x.off === !off).map((x) => x.id);
+const pvMates = (row) => [...row?.parentElement.children || []].filter((r) => r.matches(".provider:not([hidden])") && r.matches(".off") === row.matches(".off"));
+const shownProviderIds = (id) => pvMates($(`.row.provider[data-id="${CSS.escape(id)}"]`)).map((r) => r.dataset.id);
 function stepProvider(id, by, keyboard) {
-  const shown = shownProviderIds(id), i = shown.indexOf(id);
-  if (i < 0 || i + by < 0 || i + by >= shown.length) return;
-  arrangeProvider(id, shownToOn(shown[i + by]), keyboard);
+  const shown = shownProviderIds(id), to = shown[shown.indexOf(id) + by];
+  if (to) arrangeProvider(id, onProviderIds(provById(id)?.off).indexOf(to), keyboard);
 }
 
 // Select (eiyuuzaki2333 on X: many providers added, removed one at a
@@ -6782,12 +6783,11 @@ function findProviders() {
 // its new order at once and put back if the save fails.
 async function arrangeProvider(id, to, keyboard) {
   const prev = providers;
-  const on = prev.providers.filter((p) => !p.off).map((p) => p.id);
-  const from = on.indexOf(id);
+  const off = provById(id)?.off, on = onProviderIds(off), from = on.indexOf(id);
   if (from < 0 || to < 0 || to >= on.length || to === from) return;
   on.splice(to, 0, ...on.splice(from, 1));
   let k = 0;
-  const order = prev.providers.map((p) => (p.off ? p.id : on[k++]));
+  const order = prev.providers.map((p) => (!p.off === !off ? on[k++] : p.id));
   const byId = new Map(prev.providers.map((p) => [p.id, p]));
   const handle = () => $(`.row.provider[data-id="${CSS.escape(id)}"] .pv-handle`);
   providers = { ...prev, providers: order.map((x) => byId.get(x)) };
@@ -7242,49 +7242,6 @@ function sortBy(list, items, onPick) {
 }
 // a comparer of names for a pick: A→Z, or Z→A
 const byName = (pick, nameOf = (x) => x.name) => (a, b) => (pick === "za" ? -1 : 1) * nameOf(a).localeCompare(nameOf(b));
-
-// A small highlighter for the four snippet dialects: strings, comments,
-// keywords, numbers, calls, and the env vars and flags shells care about.
-const KEYWORDS = {
-  python: /^(from|import|def|return|await|async|for|in|if|else|None|True|False)$/,
-  node: /^(import|from|const|let|await|async|new|return|function|export|default)$/,
-  shell: /^(export|curl)$/,
-  curl: /^(curl|curl\.exe)$/,
-};
-function highlight(code, lang) {
-  const re = lang === "node"
-    ? /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\/\/.*)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)(?=\s*\()|([A-Za-z_$][\w$]*)|(\s+|.)/g
-    : /("(?:[^"\\]|\\.)*"|'[^']*')|(#.*)|(\b\d+(?:\.\d+)?\b(?=[,\s\]}]))|(-{1,2}[A-Za-z][\w-]*)|([A-Z][A-Z0-9_]+)(?==)|([A-Za-z_][\w.]*)(?=\s*\()|([A-Za-z_][\w.]*)|(\\\n|`\n)|(\s+|.)/g;
-  const out = document.createDocumentFragment();
-  const kw = KEYWORDS[lang] || KEYWORDS.shell;
-  let m;
-  while ((m = re.exec(code))) {
-    // an unquoted value after "=" is a string too; found here, as a
-    // lookbehind in the pattern is a syntax error before Safari 16.4 (#220)
-    if (lang !== "node" && !m[1] && code[m.index - 1] === "=") {
-      const v = /\S+/y;
-      v.lastIndex = m.index;
-      const s = v.exec(code);
-      if (s) {
-        out.append(el("span", "tk-s", s[0]));
-        re.lastIndex = m.index + s[0].length;
-        continue;
-      }
-    }
-    let cls = "";
-    if (lang === "node") {
-      if (m[1]) cls = "s"; else if (m[2]) cls = "c"; else if (m[3]) cls = "n";
-      else if (m[4]) cls = kw.test(m[4]) ? "k" : "f"; else if (m[5] && kw.test(m[5])) cls = "k";
-    } else {
-      if (m[1]) cls = "s"; else if (m[2]) cls = "c"; else if (m[3]) cls = "n"; else if (m[4]) cls = "o";
-      else if (m[5]) cls = "v"; else if (m[6]) cls = kw.test(m[6]) ? "k" : "f"; else if (m[7] && kw.test(m[7])) cls = "k";
-      else if (m[9]) cls = "o";
-    }
-    if (cls) out.append(el("span", "tk-" + cls, m[0]));
-    else out.append(m[0]);
-  }
-  return out;
-}
 
 // The request archive: each call, secrets out, kept in sync's S3 bucket (or Azure Blob container) or
 // else a folder here (gateway/archive*.go), read back by its Usage row. Its
@@ -7851,6 +7808,7 @@ const apartRow = (p, at = new Comment()) => p?.account?.agent === "claude" ? (im
 const agentAccountsRow = (p, at = new Comment()) => p?.id ? (import("./agentaccounts.js").then(() => at.isConnected && at.replaceWith(...agentAccountsField(p)), () => {}), [at]) : [];
 function gatewayKeysRow(p) {
   const b = el("button", "rt-cond on gw-keys", "…"), row = p?.id ? field(t("Gateway keys"), b) : [];
+  for (const n of row) n.hidden = !window.anyGatewayKey;
   if (p?.id) import("./providerkeys.js").then(() => gatewayKeysFill(p, b, row), () => {});
   return row;
 }
@@ -8288,7 +8246,10 @@ function proxyLines(items, hint, foldKeys, { lineOf = proxyLine, own = (it) => !
   draw();
   return box;
 }
-// proxyLine: one account's or key's line of proxyLines
+// proxyLine: one account's or key's line of proxyLines. The lines share one
+// import of their Test: an import() each settles in a turn of its own in
+// Chromium, and the held dialog was measured again after every one (#11275)
+let proxyTests = null;
 function proxyLine(it) {
   const k = it.k, cur = draft.accountProxies[k] || { mode: "", url: "" };
   const line = el("div", "acct-proxy");
@@ -8302,7 +8263,7 @@ function proxyLine(it) {
     draft.accountProxies[k] = { ...now, ...("url" in p && !now.mode ? { mode: "custom" } : {}), ...p };
   });
   line.append(who, row, login);
-  import("./proxies.js").then(() => proxyPickTest(line, saved, null, k), () => {});
+  (proxyTests ||= import("./proxies.js")).then(() => proxyPickTest(line, saved, null, k), () => { proxyTests = null; });
   return line;
 }
 // accountProxiesOfDraft is each account's own proxy as it is saved — the
@@ -9317,13 +9278,15 @@ function thumbKey(box, choices) {
 }
 // where the thumb goes under the option picked; null if not laid out
 // Rects, unscaled: WebKit's offsetLeft/Top and scrollLeft walk the siblings before (#5310)
+// By its middle: a pressed option is drawn smaller about it, its edges moved
 function thumbTo(box, on) {
   const w = on.offsetWidth;
   if (!w) return null;
   const b = box.getBoundingClientRect(), r = on.getBoundingClientRect(), s = box.offsetWidth ? b.width / box.offsetWidth : 1;
-  const to = { x: Math.round((r.left - b.left) / s - box.clientLeft + (box.scrollWidth > box.clientWidth ? box.scrollLeft : 0)), w };
+  const to = { x: Math.round(((r.left + r.right) / 2 - b.left) / s - w / 2 - box.clientLeft + (box.scrollWidth > box.clientWidth ? box.scrollLeft : 0)), w };
   // a strip that wraps: the picked one's row (top: 2px is the first's) and height
-  if (box.clientHeight > on.offsetHeight + 8) Object.assign(to, { y: Math.round((r.top - b.top) / s - box.clientTop + (box.scrollHeight > box.clientHeight ? box.scrollTop : 0)) - 2, h: on.offsetHeight });
+  const h = on.offsetHeight;
+  if (box.clientHeight > h + 8) Object.assign(to, { y: Math.round(((r.top + r.bottom) / 2 - b.top) / s - h / 2 - box.clientTop + (box.scrollHeight > box.clientHeight ? box.scrollTop : 0)) - 2, h });
   return to;
 }
 const thumbAt = (p) => ({ transform: p.y ? `translate(${p.x}px, ${p.y}px)` : `translateX(${p.x}px)`, width: p.w + "px" });
@@ -16935,8 +16898,17 @@ function flashCard(card, target = card, elapsed = 0) {
   };
 }
 
+// The card, or the account's row in one, that a menu bar cell names; a key's
+// balance shown on its plan's card (keyCards): that card.
+function quotaCardAt(box, name) {
+  const id = CSS.escape(name);
+  return box.querySelector(`[data-card="${id}"]`) || box.querySelector(`[data-bal-card="${id}"]`) || box.querySelector(`[data-provider="${id}"]`);
+}
+
 // A focus refresh rebuilds quota cards. Carry the active animation's time
 // to its replacement, preserving scroll position and the remaining duration.
+// The one asked for stays where it was in sight: accounts read in above it
+// pushed it out, with the scroll put back as it was (#5215).
 function keepQuotaFlash(box) {
   const view = box.closest(".view"), scroll = view?.scrollTop;
   const flashes = [...box.querySelectorAll(".subscription-card.flash, .pq-card.flash")].flatMap((card) => {
@@ -16946,6 +16918,12 @@ function keepQuotaFlash(box) {
       : `.subscription-card[data-provider="${CSS.escape(card.dataset.provider)}"]`;
     return [{ selector, elapsed: animation.currentTime || 0 }];
   });
+  // how far it is inside the view, from its top and from its foot
+  const inside = (x) => {
+    const r = x.getBoundingClientRect(), v = view.getBoundingClientRect();
+    return [r.top - v.top, v.bottom - r.bottom];
+  };
+  const asked = flashes.length && view && quotaCardAt(box, quotaFlashed), was = asked && inside(asked);
   return () => {
     for (const { selector, elapsed } of flashes) {
       const card = box.querySelector(selector);
@@ -16953,6 +16931,14 @@ function keepQuotaFlash(box) {
     }
     if (flashes.length && view) {
       view.scrollTop = scroll;
+      const now = was && Math.min(...was) > -1 && quotaCardAt(box, quotaFlashed);
+      if (now) {
+        view.scrollTop += inside(now)[0] - was[0];
+        // grown itself: its foot comes in too, while its top stays. By whole
+        // pixels: WebKit cuts the rest off, and redraws would add that up
+        const [top, foot] = inside(now);
+        if (foot < 0) view.scrollTop += Math.min(Math.ceil(-foot), top);
+      }
       readerLeaves(view);
     }
   };
@@ -16965,9 +16951,7 @@ function focusQuotaCard() {
   const box = mode === "panel" ? $("#panelQuota") : $("#subscriptionUsage");
   if (mode === "panel") setPanelTab("usage");
   else if (view !== "usage" || magpie.call("usage", "tab") !== "usage") return;
-  const id = CSS.escape(quotaFocus);
-  // a key's balance shown on its plan's card (keyCards): that card
-  const target = box.querySelector(`[data-card="${id}"]`) || box.querySelector(`[data-bal-card="${id}"]`) || box.querySelector(`[data-provider="${id}"]`);
+  const target = quotaCardAt(box, quotaFocus);
   // The one asked for is unfolded and opened in full.
   const quota = quotas?.find((q) => trayCardID(q) === quotaFocus);
   if (quota?.user && window.setQuotaAllFolded?.(quota.provider, false)) return;
@@ -16979,6 +16963,7 @@ function focusQuotaCard() {
     if (quotas && !quotasLoading) quotaFocus = "";
     return;
   }
+  quotaFlashed = quotaFocus;
   quotaFocus = "";
   flashCard(target.closest(".subscription-card, .pq-card"), target);
 }
@@ -17905,8 +17890,14 @@ function creditsRow(q, cls) {
   row.dataset.user = q.user;
   row.append(say, creditsButton(q));
   // unless a cap the user set holds it below 100%, before any are spent;
-  // and a Codex account's first and last, one of them at most
-  if (on) modDraw("creditsHeldSay", () => import("./creditscap.js"), () => { creditsHeldSay(q, say); if (!q.wallet) creditsCases(q, row); });
+  // and a Codex account's first and last, one of them at most. Drawn once
+  // the module is in, they don't push out the card asked for (#5215)
+  if (on) modDraw("creditsHeldSay", () => import("./creditscap.js"), () => {
+    const box = row.closest("#panelQuota, #subscriptionUsage"), back = box && keepQuotaFlash(box);
+    creditsHeldSay(q, say);
+    if (!q.wallet) creditsCases(q, row);
+    back?.();
+  });
   return row;
 }
 function creditsTitle(on, q) {
@@ -18996,6 +18987,7 @@ function ledRankEdges(box) {
 }
 
 let quotaFocus = ""; // pending provider/account card requested by the menu bar
+let quotaFlashed = ""; // the last one brought into sight
 let quotaFocusUntil = 0; // expire before a late quota response can move the reader
 let sessions = null; // { sessions, terminal, dirs }
 function fmtBytes(n) {
@@ -20540,7 +20532,7 @@ const AGENT_PREFS = {
   // the subagents' switch and their model side by side: the model of
   // another provider's takes a GPT lead's subagents only with it on
   // (zhb10087 on X)
-  codex: ["codexAgentsV1Row", "codexSubagentModelRow", "codexOpenRow", "codexServiceTierRow", "codexClientRow", "fullContextRow", "codexAsyncRow", "codexTitlesRow", "codexDescriptionsRow", "codexPredictionsRow", "codexSuggestionsRow", "codexAutoReviewRow", "codexMemoriesRow", "codexImagesRow"],
+  codex: ["codexAgentsV1Row", "codexSubagentModelRow", "codexOpenRow", "codexServiceTierRow", "codexClientRow", "fullContextRow", "codexAsyncRow", "codexTitlesRow", "codexDescriptionsRow", "codexPredictionsRow", "codexSuggestionsRow", "codexSmallModelRow", "codexAutoReviewRow", "codexMemoriesRow", "codexImagesRow"],
   claude: ["fullContextRow"],
   grok: ["fullContextRow"],
 };
@@ -20697,6 +20689,7 @@ function renderAgentPrefs() {
   renderCodexDescriptions(s);
   renderCodexPredictions(s);
   renderCodexSuggestions(s);
+  renderCodexSmall(s);
   renderCodexAutoReview(s);
   renderCodexMemories();
   renderCodexSubagentModel();
@@ -20841,6 +20834,10 @@ function renderCodexTitles(s) { codexSidePick(s, "codexTitles", "Codex thread ti
 // the model the Codex app's prompt suggestions go on (@0xcb198609 on X);
 // Codex's own setting turns them off, said in the row's tooltip
 function renderCodexSuggestions(s) { codexOwnPick(s, "codexSuggestions", "Codex prompt suggestions", "codex-suggestions"); }
+
+// the stand-in for the small model Codex asks for in the background,
+// where the conversation's providers lack it (#11705)
+function renderCodexSmall(s) { codexPick(s, "codexSmallModel", "Codex small-model stand-in", "codex-small", [{ value: "", label: t("None"), icon: "generic", reset: true }]); }
 
 // Codex's auto-review model (#938)
 function renderCodexAutoReview(s) {
@@ -21764,9 +21761,9 @@ function hold(h) {
     let want = v.scrollTop + d;
     const max = v.scrollHeight - v.clientHeight;
     // a view at its top when clicked stays there: a line come in above what
-    // was clicked (less than its height) moves it down, not the view (#2134,
-    // #961, 10-22)
-    if (h.top && want > 0 && Math.abs(d) < a[0].getBoundingClientRect().height) want = 0;
+    // was clicked (less than its height then, h.top: it may be gone, #2276)
+    // moves it down, not the view (#2134, #961, 10-22)
+    if (want > 0 && Math.abs(d) < h.top) want = 0;
     // a view at its top when clicked stays there rather than be given room
     // to scroll down: a chip saved in the panel's Profiles came in above the
     // button held, and room made for the button slid the chip up under the
@@ -21838,7 +21835,7 @@ addEventListener("click", (e) => {
   for (let n = from; n && n !== v; n = n.parentElement) {
     for (const m of [n, n.previousElementSibling, n.nextElementSibling]) if (m instanceof HTMLElement && m.offsetParent) chain.push([m, onScreen(m, v), pathIn(v, m)]);
   }
-  held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1 } : null;
+  held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1 && (chain.find(([n]) => n.offsetHeight)?.[0].offsetHeight || 1) } : null;
   heldSizes.disconnect();
   if (held) for (const c of v.children) if (!c.classList.contains("view-room")) heldSizes.observe(c);
   if (held && !holding) { holding = true; requestAnimationFrame(keepHeld); }
@@ -21993,8 +21990,15 @@ function setGatewayMode(on, why) {
   document.body.classList.toggle("gateway-mode", on);
   if (mode !== "window") return;
   navHides();
-  if (gatewayHides(view)) show("providers");
+  leaveGone();
   navSubs();
+}
+// leaveGone goes off a page that is gone here: the one shown, or the one on
+// its way, whose files are still being read (windowparts.js). Judged by the
+// page shown alone, a reload of Sessions in gateway mode landed on Providers.
+function leaveGone() {
+  const v = window.comingView || view, to = gatewayHides(v) ? "providers" : offView(v);
+  if (to !== v) show(to);
 }
 // offView: v, or the page a plugin switched off sends it to (yyddbds)
 function offView(v) {
@@ -22029,13 +22033,13 @@ function applyFeatures(list) {
   if (mode !== "window") return;
   navHides();
   window.routingGroupsHome?.();
-  if (offView(view) !== view) show(offView(view));
+  leaveGone();
   setSetTab(setTab);
   navSubs();
 }
 function renderBuiltins(box, list, done) {
   const broken = list.find((f) => f.broken)?.broken;
-  const rows = list.flatMap((f) => {
+  const rows = list.filter((f) => !f.optional).flatMap((f) => { // those are installed: pluginown.js
     const r = el("div", "row pref feat-row");
     r.dataset.id = f.id;
     const who = el("div", "who");
