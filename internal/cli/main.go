@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"github.com/yetone/magpie/internal/coderun"
+	"github.com/yetone/magpie/internal/ownenv"
 	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 	"log"
 	"os"
@@ -35,6 +36,7 @@ import (
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/notices"
+	"github.com/yetone/magpie/internal/pii/guard"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/pluginrt"
 	"github.com/yetone/magpie/internal/proc"
@@ -254,6 +256,8 @@ const usage = `magpie — one place to pick every agent's model
   magpie agents                   list every supported agent
   magpie agents uninstall <agent> [--sessions] [--yes]
                                   uninstall an agent's CLI with the package manager that installed it
+  magpie agent sync <agent> [--profile <name>]
+                                  bring magpie's models in one agent's config up to date now (a MiniMax Code profile's too)
   magpie agent config <agent> --gateway <url> (--key-env <NAME>|--key <key>|-) [--model <m>] [--models <a,b>] [--version <v>] [--json]
                                   an agent's config files for a computer magpie isn't on (codex, claude, opencode, dsh),
                                   printed with their paths under its HOME; nothing is written here
@@ -288,6 +292,8 @@ var (
 // Main runs magpie with os.Args, at the version the build was stamped with.
 func Main(v string) {
 	version, catalog.Build = v, v
+	// before anything is started: what it starts inherits its environment
+	ownenv.Take()
 	log.SetOutput(applog.Stderr())
 	// before anything looks a name up: on Android, Go's resolver finds no
 	// resolv.conf and asks this machine's port 53, where nothing answers
@@ -303,6 +309,13 @@ func Main(v string) {
 		// (skydive.Client). It needs none of magpie's files or settings
 		os.Exit(skydive.Main())
 	}
+	if len(os.Args) > 1 && os.Args[1] == guard.OpenCommand {
+		// internal: opens the masking model's CoreML program for the first
+		// time and ends, so what CoreML keeps of compiling it isn't kept by
+		// the magpie that started it. It reads the program alone
+		os.Exit(guard.OpenMain(os.Args[2:]))
+	}
+	guard.OpenWith, _ = os.Executable()
 	if len(os.Args) > 1 && os.Args[1] == tuihelper.Command {
 		// internal: a plugin's terminal for an agent's interactive mode. It
 		// runs before magpie reads its environment: the plugin starts it
@@ -864,6 +877,9 @@ func run(args []string) error {
 		if len(args) > 1 && args[1] == "uninstall" {
 			return agentUninstallCmd(args[2:])
 		}
+		if len(args) > 1 && args[1] == "sync" {
+			return agentSyncCmd(args[2:])
+		}
 		if len(args) > 1 {
 			return agentConfigCmd(args[1:])
 		}
@@ -871,6 +887,9 @@ func run(args []string) error {
 	case "agent":
 		if len(args) > 1 && args[1] == "uninstall" {
 			return agentUninstallCmd(args[2:])
+		}
+		if len(args) > 1 && args[1] == "sync" {
+			return agentSyncCmd(args[2:])
 		}
 		return agentConfigCmd(args[1:])
 	case "sync":
@@ -989,13 +1008,23 @@ func run(args []string) error {
 			// handed over only when something here opens it, or nothing
 			// opens and nothing says so (sungt, 10-29)
 			openApp := func(u string) error { return appLink(u, func(u string) error { openInBrowser(u); return nil }) }
-			handOver := openApp
+			handOver, added := openApp, false
 			if a.ID == "lody" {
-				// Lody on Linux is run with the link (agent.OpenLody)
-				handOver = func(u string) error { return agent.OpenLody(u, openApp) }
+				// Lody on Linux is run with the link; on a server its own
+				// command adds magpie (agent.OpenLody)
+				handOver = func(u string) (err error) { added, err = agent.OpenLody(u, openApp); return err }
 			}
 			if err := handOver(link); err != nil {
+				// it says what to do itself
+				var lodyImport *agent.LodyImportError
+				if errors.As(err, &lodyImport) {
+					return err
+				}
 				return fmt.Errorf("%w. Open %s once or install it again, then run this again", err, a.Name)
+			}
+			if added {
+				fmt.Println(green.Render("✓"), bold.Render(a.Name), muted.Render("has magpie now, added by its own command"))
+				return nil
 			}
 			fmt.Println(green.Render("✓"), bold.Render(a.Name), muted.Render("opened to add magpie — confirm it there"))
 			fmt.Println(muted.Render("  " + link))
